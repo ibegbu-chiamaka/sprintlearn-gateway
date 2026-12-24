@@ -9,6 +9,7 @@ export function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const getDashboardLink = () => {
+    if (isAdmin) return "/admin";
     if (profile?.role === "instructor") return "/dashboard/instructor";
     return "/dashboard/student";
   };

@@ -40,7 +40,7 @@ export default function Auth() {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user, profile, loading: authLoading, signIn, signUp, resetPassword, resendVerification } =
+  const { user, profile, isAdmin, loading: authLoading, signIn, signUp, resetPassword, resendVerification } =
     useAuth();
 
   const isResetPath = location.pathname.includes("reset-password");
@@ -89,11 +89,14 @@ export default function Auth() {
   useEffect(() => {
     if (view === "reset" || view === "forgot") return;
     if (user && profile) {
-      const redirectPath =
-        profile.role === "instructor" ? "/dashboard/instructor" : "/dashboard/student";
+      const redirectPath = isAdmin
+        ? "/admin"
+        : profile.role === "instructor"
+          ? "/dashboard/instructor"
+          : "/dashboard/student";
       navigate(redirectPath);
     }
-  }, [user, profile, navigate, view]);
+  }, [user, profile, isAdmin, navigate, view]);
 
   const switchView = (next: Exclude<AuthView, "reset">) => {
     setView(next);
