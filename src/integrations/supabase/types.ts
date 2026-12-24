@@ -28,6 +28,7 @@ export type Database = {
           title: string
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           category?: string | null
           created_at?: string | null
@@ -72,6 +73,7 @@ export type Database = {
           id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           completed_at?: string | null
           course_id: string
@@ -112,6 +114,7 @@ export type Database = {
           id: string
           instructor_id: string
         }
+        ComputedFields: never
         Insert: {
           amount: number
           course_id: string
@@ -161,6 +164,7 @@ export type Database = {
           order_index: number
           title: string
         }
+        ComputedFields: never
         Insert: {
           course_id: string
           created_at?: string | null
@@ -199,6 +203,7 @@ export type Database = {
           student_id: string
           submitted_at: string | null
         }
+        ComputedFields: never
         Insert: {
           course_id: string
           feedback?: string | null
@@ -251,6 +256,7 @@ export type Database = {
           updated_at: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           bio?: string | null
@@ -287,6 +293,7 @@ export type Database = {
           score: number
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           answers?: Json | null
           attempted_at?: string | null
@@ -326,15 +333,16 @@ export type Database = {
         Row: {
           correct_answer: number
           id: string
-          options: Json
+          options: NonNullable<Json>
           order_index: number
           question: string
           quiz_id: string
         }
+        ComputedFields: never
         Insert: {
           correct_answer: number
           id?: string
-          options: Json
+          options: NonNullable<Json>
           order_index?: number
           question: string
           quiz_id: string
@@ -342,7 +350,7 @@ export type Database = {
         Update: {
           correct_answer?: number
           id?: string
-          options?: Json
+          options?: NonNullable<Json>
           order_index?: number
           question?: string
           quiz_id?: string
@@ -365,6 +373,7 @@ export type Database = {
           passing_score: number | null
           title: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
@@ -399,6 +408,7 @@ export type Database = {
           title: string
           video_url: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           duration_minutes?: number | null
@@ -435,6 +445,7 @@ export type Database = {
           session_id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           completed?: boolean | null
           completed_at?: string | null
@@ -472,6 +483,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           id?: string
           role: Database["public"]["Enums"]["app_role"]
@@ -493,6 +505,7 @@ export type Database = {
           reviewed_at: string | null
           status: string | null
         }
+        ComputedFields: never
         Insert: {
           documents_url?: string | null
           id?: string
@@ -528,6 +541,7 @@ export type Database = {
           requested_at: string | null
           status: string | null
         }
+        ComputedFields: never
         Insert: {
           amount: number
           id?: string
