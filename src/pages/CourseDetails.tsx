@@ -7,6 +7,7 @@ import { Footer } from "@/components/landing/Footer";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { notifyCourseEnrollment } from "@/lib/notifications";
+import { handleThumbnailError } from "@/components/landing/FeaturedCourses";
 import { ArrowLeft, BookOpen, Clock, HelpCircle, Loader2, PlayCircle, Wrench, Zap } from "lucide-react";
 
 interface SessionOutline { id: string; module_id: string; title: string; duration_minutes: number | null; order_index: number; }
@@ -183,6 +184,7 @@ export default function CourseDetails() {
                     src={course.thumbnail_url || "https://images.unsplash.com/photo-1633356122544-f134324a6cee?w=800&h=450&fit=crop"}
                     alt={course.title}
                     className="w-full aspect-video object-cover rounded-xl border border-border"
+                    onError={handleThumbnailError}
                   />
 
                   <section>

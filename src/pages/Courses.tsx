@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
 import { notifyCourseEnrollment } from "@/lib/notifications";
+import { handleThumbnailError } from "@/components/landing/FeaturedCourses";
 import { Search, BookOpen, Users, Filter, ArrowUpDown, Loader2, Zap } from "lucide-react";
 
 type SortOption = "popular" | "newest" | "price-low" | "price-high" | "title";
@@ -242,7 +243,7 @@ export default function Courses() {
                 return (
                   <motion.div key={course.id} className="bg-card border border-border rounded-xl overflow-hidden card-hover group" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }} whileHover={{ y: -4 }}>
                     <Link to={`/courses/${course.id}`} className="block relative aspect-video" aria-label={`View ${course.title}`}>
-                      <img src={course.thumbnail_url || "https://images.unsplash.com/photo-1633356122544-f134324a6cee?w=400&h=225&fit=crop"} alt={course.title} className="w-full h-full object-cover" loading="lazy" />
+                      <img src={course.thumbnail_url || "https://images.unsplash.com/photo-1633356122544-f134324a6cee?w=400&h=225&fit=crop"} alt={course.title} className="w-full h-full object-cover" loading="lazy" onError={handleThumbnailError} />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/50 to-transparent" />
                       <div className="absolute top-3 left-3 flex items-center gap-1.5">
                         {course.is_practical && <span className="px-2 py-1 rounded-full bg-sprint text-sprint-foreground text-xs font-medium">Practical</span>}
