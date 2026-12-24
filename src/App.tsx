@@ -101,6 +101,16 @@ const App = () => (
               } 
             />
             
+            {/* Course Editor (full edit / draft resume) */}
+            <Route
+              path="/dashboard/instructor/courses/:courseId/edit"
+              element={
+                <ProtectedRoute allowedRoles={["instructor"]}>
+                  <CourseBuilderWizard />
+                </ProtectedRoute>
+              }
+            />
+
             {/* Protected Admin Routes */}
             <Route 
               path="/admin/*" 

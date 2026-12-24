@@ -6,7 +6,6 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -99,16 +98,6 @@ interface VerificationRequest {
   reviewed_at: string | null;
 }
 
-interface EditCourseForm {
-  title: string;
-  description: string;
-  price: string;
-  category: string;
-  thumbnail_url: string;
-  is_practical: boolean;
-  is_published: boolean;
-}
-
 const TABS = [
   { id: "courses", label: "My Courses", icon: LayoutDashboard },
   { id: "submissions", label: "Grading Queue", icon: FileCheck },
@@ -152,16 +141,6 @@ export default function InstructorDashboard() {
   const [activeTab, setActiveTab] = useState<TabId>("courses");
   const [selectedSubmission, setSelectedSubmission] = useState<Submission | null>(null);
   const [feedback, setFeedback] = useState("");
-  const [editingCourse, setEditingCourse] = useState<Course | null>(null);
-  const [editForm, setEditForm] = useState<EditCourseForm>({
-    title: "",
-    description: "",
-    price: "0",
-    category: "",
-    thumbnail_url: "",
-    is_practical: false,
-    is_published: false,
-  });
   const [deletingCourse, setDeletingCourse] = useState<Course | null>(null);
   const [withdrawalOpen, setWithdrawalOpen] = useState(false);
   const [withdrawalAmount, setWithdrawalAmount] = useState("");
@@ -347,65 +326,6 @@ export default function InstructorDashboard() {
     onError: (error) =>
       toast.error(error instanceof Error ? error.message : "Could not update course"),
   });
-
-  // Edit course
-  const editCourseMutation = useMutation({
-    mutationFn: async () => {
-      if (!editingCourse) throw new Error("No course selected");
-      const price = Number(editForm.price);
-      const { error } = await supabase
-        .from("courses")
-        .update({
-          title: editForm.title.trim(),
-          description: editForm.description.trim() || null,
-          price,
-          category: editForm.category.trim() || null,
-          thumbnail_url: editForm.thumbnail_url.trim() || null,
-          is_practical: editForm.is_practical,
-          is_published: editForm.is_published,
-        })
-        .eq("id", editingCourse.id);
-
-      if (error) throw error;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["instructor-courses"] });
-      setEditingCourse(null);
-      toast.success("Course updated");
-    },
-    onError: (error) =>
-      toast.error(error instanceof Error ? error.message : "Could not update course"),
-  });
-
-  const openEditCourse = (course: Course) => {
-    setEditForm({
-      title: course.title || "",
-      description: course.description || "",
-      price: String(course.price ?? 0),
-      category: course.category || "",
-      thumbnail_url: course.thumbnail_url || "",
-      is_practical: !!course.is_practical,
-      is_published: !!course.is_published,
-    });
-    setEditingCourse(course);
-  };
-
-  const handleEditSubmit = () => {
-    if (!editForm.title.trim()) {
-      toast.error("Title is required");
-      return;
-    }
-    const price = Number(editForm.price);
-    if (editForm.price.trim() === "" || !Number.isFinite(price) || price < 0) {
-      toast.error("Price must be a number of 0 or more (0 = free)");
-      return;
-    }
-    if (editForm.thumbnail_url.trim() && !isValidUrl(editForm.thumbnail_url.trim())) {
-      toast.error("Thumbnail URL must be a valid http(s) URL");
-      return;
-    }
-    editCourseMutation.mutate();
-  };
 
   // Delete course
   const deleteCourseMutation = useMutation({
@@ -800,12 +720,25 @@ export default function InstructorDashboard() {
                         >
                           <Eye className="w-4 h-4" />
                         </Button>
+                        {!course.is_published && (
+                          <Button
+                            variant="sprint"
+                            size="sm"
+                            onClick={() =>
+                              navigate(`/dashboard/instructor/courses/${course.id}/edit`)
+                            }
+                          >
+                            Continue editing
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="icon"
                           aria-label={`Edit ${course.title}`}
-                          title="Edit course"
-                          onClick={() => openEditCourse(course)}
+                          title="Edit course (details, modules, videos, quizzes)"
+                          onClick={() =>
+                            navigate(`/dashboard/instructor/courses/${course.id}/edit`)
+                          }
                         >
                           <Edit className="w-4 h-4" />
                         </Button>
@@ -1126,103 +1059,6 @@ export default function InstructorDashboard() {
           )}
         </div>
       </main>
-
-      {/* Edit Course Dialog */}
-      <Dialog
-        open={!!editingCourse}
-        onOpenChange={(open) => {
-          if (!open) setEditingCourse(null);
-        }}
-      >
-        <DialogContent className="max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Edit Course</DialogTitle>
-            <DialogDescription>Update your course details.</DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="edit-title">Title *</Label>
-              <Input
-                id="edit-title"
-                value={editForm.title}
-                onChange={(e) => setEditForm((f) => ({ ...f, title: e.target.value }))}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="edit-description">Description</Label>
-              <Textarea
-                id="edit-description"
-                rows={4}
-                value={editForm.description}
-                onChange={(e) => setEditForm((f) => ({ ...f, description: e.target.value }))}
-              />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="edit-price">Price (USD, 0 = free)</Label>
-                <Input
-                  id="edit-price"
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={editForm.price}
-                  onChange={(e) => setEditForm((f) => ({ ...f, price: e.target.value }))}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-category">Category</Label>
-                <Input
-                  id="edit-category"
-                  value={editForm.category}
-                  onChange={(e) => setEditForm((f) => ({ ...f, category: e.target.value }))}
-                />
-              </div>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="edit-thumbnail">Thumbnail URL</Label>
-              <Input
-                id="edit-thumbnail"
-                type="url"
-                placeholder="https://…"
-                value={editForm.thumbnail_url}
-                onChange={(e) => setEditForm((f) => ({ ...f, thumbnail_url: e.target.value }))}
-              />
-            </div>
-            <label className="flex items-center gap-3 text-sm text-foreground">
-              <Checkbox
-                checked={editForm.is_practical}
-                onCheckedChange={(checked) =>
-                  setEditForm((f) => ({ ...f, is_practical: checked === true }))
-                }
-              />
-              Practical course (students submit work for grading)
-            </label>
-            <label className="flex items-center gap-3 text-sm text-foreground">
-              <Checkbox
-                checked={editForm.is_published}
-                onCheckedChange={(checked) =>
-                  setEditForm((f) => ({ ...f, is_published: checked === true }))
-                }
-              />
-              Published
-            </label>
-          </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setEditingCourse(null)}>
-              Cancel
-            </Button>
-            <Button
-              variant="sprint"
-              onClick={handleEditSubmit}
-              disabled={editCourseMutation.isPending}
-            >
-              {editCourseMutation.isPending ? "Saving..." : "Save Changes"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {/* Delete Course Confirmation */}
       <AlertDialog

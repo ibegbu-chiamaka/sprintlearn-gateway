@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
@@ -34,7 +34,12 @@ import {
 import { toast } from "sonner";
 
 interface Module {
+  /** Local list key (stable while editing). */
   id: string;
+  /** Database row id once saved/loaded; undefined for brand-new modules. */
+  dbId?: string;
+  /** Database quiz row id for this module, once saved/loaded. */
+  quizId?: string;
   title: string;
   description: string;
   sessions: Session[];
@@ -64,6 +69,7 @@ function isValidHttpUrl(value: string): boolean {
 
 interface Session {
   id: string;
+  dbId?: string;
   title: string;
   videoUrl: string;
   duration: number;
@@ -71,6 +77,7 @@ interface Session {
 
 interface QuizQuestion {
   id: string;
+  dbId?: string;
   question: string;
   options: string[];
   correctAnswer: number;
@@ -83,12 +90,23 @@ const STEPS = [
   { id: 4, title: "Review & Publish", description: "Final check" }
 ];
 
+type SaveMode = "draft" | "publish" | "save";
+
 export default function CourseBuilderWizard() {
   const navigate = useNavigate();
-  const { profile } = useAuth();
+  const { courseId: routeCourseId } = useParams<{ courseId: string }>();
+  const { profile, isAdmin } = useAuth();
   const queryClient = useQueryClient();
 
   const [currentStep, setCurrentStep] = useState(1);
+  // Database id once the course exists (loaded for editing, or after the
+  // first draft save during creation). Further saves update this course.
+  const [courseId, setCourseId] = useState<string | null>(routeCourseId ?? null);
+  const [isPublished, setIsPublished] = useState(false);
+  const [loadingCourse, setLoadingCourse] = useState(!!routeCourseId);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
+  const loadedCourseIdRef = useRef<string | null>(null);
 
   // Step 1: Course details
   const [title, setTitle] = useState("");
@@ -112,6 +130,127 @@ export default function CourseBuilderWizard() {
 
   // Currently selected module for quiz
   const [selectedModuleIndex, setSelectedModuleIndex] = useState(0);
+
+  // Load an existing course (draft resume or full edit) with all content.
+  useEffect(() => {
+    if (!routeCourseId || !profile?.id) return;
+    if (loadedCourseIdRef.current === routeCourseId) return;
+    loadedCourseIdRef.current = routeCourseId;
+
+    let cancelled = false;
+    (async () => {
+      setLoadingCourse(true);
+      setLoadError(null);
+      try {
+        const { data: course, error: courseError } = await supabase
+          .from("courses")
+          .select("*")
+          .eq("id", routeCourseId)
+          .maybeSingle();
+        if (courseError) throw courseError;
+        if (!course) throw new Error("Course not found.");
+        if (course.instructor_id !== profile.id && !isAdmin) {
+          throw new Error("You can only edit your own courses.");
+        }
+
+        const { data: moduleRows, error: modulesError } = await supabase
+          .from("modules")
+          .select("*")
+          .eq("course_id", routeCourseId)
+          .order("order_index", { ascending: true });
+        if (modulesError) throw modulesError;
+
+        const moduleIds = (moduleRows ?? []).map((m) => m.id);
+        const [sessionsRes, quizzesRes] = await Promise.all([
+          moduleIds.length
+            ? supabase.from("sessions").select("*").in("module_id", moduleIds)
+                .order("order_index", { ascending: true })
+            : Promise.resolve({ data: [], error: null }),
+          moduleIds.length
+            ? supabase.from("quizzes").select("*").in("module_id", moduleIds)
+            : Promise.resolve({ data: [], error: null }),
+        ]);
+        if (sessionsRes.error) throw sessionsRes.error;
+        if (quizzesRes.error) throw quizzesRes.error;
+
+        const quizIds = (quizzesRes.data ?? []).map((q) => q.id);
+        const questionsRes = quizIds.length
+          ? await supabase.from("quiz_questions").select("*").in("quiz_id", quizIds)
+              .order("order_index", { ascending: true })
+          : { data: [], error: null };
+        if (questionsRes.error) throw questionsRes.error;
+
+        if (cancelled) return;
+
+        setCourseId(course.id);
+        setIsPublished(!!course.is_published);
+        setTitle(course.title ?? "");
+        setDescription(course.description ?? "");
+        setPrice(course.price ? String(course.price) : "");
+        setCategory(course.category || "general");
+        setIsPractical(!!course.is_practical);
+        setThumbnailUrl(course.thumbnail_url ?? "");
+
+        const loadedModules: Module[] = (moduleRows ?? []).map((m) => {
+          const quiz = (quizzesRes.data ?? []).find((q) => q.module_id === m.id);
+          return {
+            id: m.id,
+            dbId: m.id,
+            quizId: quiz?.id,
+            title: m.title ?? "",
+            description: m.description ?? "",
+            sessions: (sessionsRes.data ?? [])
+              .filter((s) => s.module_id === m.id)
+              .map((s) => ({
+                id: s.id,
+                dbId: s.id,
+                title: s.title ?? "",
+                videoUrl: s.video_url ?? "",
+                duration: s.duration_minutes ?? 0,
+              })),
+            quiz: quiz
+              ? (questionsRes.data ?? [])
+                  .filter((q) => q.quiz_id === quiz.id)
+                  .map((q) => ({
+                    id: q.id,
+                    dbId: q.id,
+                    question: q.question ?? "",
+                    options: Array.isArray(q.options)
+                      ? (q.options as unknown[]).map((o) => String(o ?? ""))
+                      : ["", "", "", ""],
+                    correctAnswer: q.correct_answer ?? 0,
+                  }))
+              : [],
+            passingScore: quiz?.passing_score ?? 65,
+          };
+        });
+
+        setModules(
+          loadedModules.length > 0
+            ? loadedModules
+            : [{
+                id: crypto.randomUUID(),
+                title: "Module 1",
+                description: "",
+                sessions: [{ id: crypto.randomUUID(), title: "Session 1", videoUrl: "", duration: 10 }],
+                quiz: [],
+                passingScore: 65,
+              }]
+        );
+        setSelectedModuleIndex(0);
+      } catch (error) {
+        if (!cancelled) {
+          setLoadError(
+            error instanceof Error ? error.message : "Could not load this course."
+          );
+        }
+      } finally {
+        if (!cancelled) setLoadingCourse(false);
+      }
+    })();
+
+    return () => { cancelled = true; };
+  }, [routeCourseId, profile?.id, isAdmin]);
 
   // --- Validation -------------------------------------------------------
   // Returns a human-readable problem for a step, or null when it is valid.
@@ -174,133 +313,333 @@ export default function CourseBuilderWizard() {
   const validateCourse = (): string | null =>
     validateStep(1) ?? validateStep(2) ?? validateStep(3);
 
-  // Create course mutation. `publish` decides is_published; on any failure
-  // after the course row exists we best-effort delete it (children cascade)
-  // so retrying never creates a duplicate half-built course.
-  const createCourseMutation = useMutation({
-    mutationFn: async (publish: boolean) => {
-      if (!profile?.id) throw new Error("Not authenticated");
-
-      const validationError = validateCourse();
-      if (validationError) throw new Error(validationError);
-
-      let createdCourseId: string | null = null;
-
-      try {
-        // 1. Create course
-        const { data: courseData, error: courseError } = await supabase
-          .from("courses")
-          .insert({
-            title: title.trim(),
-            description: description.trim(),
-            price: price.trim() === "" ? 0 : Number(price),
-            category,
-            is_practical: isPractical,
-            thumbnail_url: thumbnailUrl.trim() || null,
-            instructor_id: profile.id,
-            is_published: publish
-          })
-          .select()
-          .single();
-
-        if (courseError) throw courseError;
-        createdCourseId = courseData.id;
-
-        // 2. Create modules, sessions, quizzes, and questions
-        for (let i = 0; i < modules.length; i++) {
-          const module = modules[i];
-
-          const { data: moduleData, error: moduleError } = await supabase
-            .from("modules")
-            .insert({
-              course_id: courseData.id,
-              title: module.title.trim(),
-              description: module.description.trim() || null,
-              order_index: i
-            })
-            .select()
-            .single();
-
-          if (moduleError) throw moduleError;
-
-          for (let j = 0; j < module.sessions.length; j++) {
-            const session = module.sessions[j];
-
-            const { error: sessionError } = await supabase
-              .from("sessions")
-              .insert({
-                module_id: moduleData.id,
-                title: session.title.trim(),
-                video_url: session.videoUrl.trim() || null,
-                duration_minutes: session.duration || null,
-                order_index: j
-              });
-
-            if (sessionError) throw sessionError;
-          }
-
-          if (module.quiz.length > 0) {
-            const { data: quizData, error: quizError } = await supabase
-              .from("quizzes")
-              .insert({
-                module_id: moduleData.id,
-                title: `${module.title.trim()} Quiz`,
-                passing_score: module.passingScore
-              })
-              .select()
-              .single();
-
-            if (quizError) throw quizError;
-
-            for (let k = 0; k < module.quiz.length; k++) {
-              const question = module.quiz[k];
-
-              const { error: questionError } = await supabase
-                .from("quiz_questions")
-                .insert({
-                  quiz_id: quizData.id,
-                  question: question.question.trim(),
-                  options: question.options.map((option) => option.trim()),
-                  correct_answer: question.correctAnswer,
-                  order_index: k
-                });
-
-              if (questionError) throw questionError;
-            }
-          }
-        }
-
-        return courseData;
-      } catch (error) {
-        if (createdCourseId) {
-          const { error: rollbackError } = await supabase
-            .from("courses")
-            .delete()
-            .eq("id", createdCourseId);
-          if (rollbackError) {
-            console.error("Failed to roll back partially-created course:", rollbackError);
-            throw new Error(
-              "Course creation failed partway and the incomplete draft could not be removed automatically. " +
-                "Check your instructor dashboard to edit or delete the draft before retrying, so you don't create a duplicate."
-            );
-          }
-        }
-        throw error;
-      }
-    },
-    onSuccess: (_data, publish) => {
-      queryClient.invalidateQueries({ queryKey: ["instructor-courses"] });
-      toast.success(
-        publish
-          ? "Course published — it's now visible to students"
-          : "Draft saved — publish it from your dashboard when you're ready"
+  // --- Saving -----------------------------------------------------------
+  // One save path for create / draft / edit / publish. Existing rows are
+  // updated in place (ids preserved, so student progress and quiz attempts
+  // survive edits); new rows are inserted; rows the instructor removed are
+  // deleted. Draft saves tolerate incomplete work: only a title is required.
+  // Completely blank sessions/questions are skipped on draft save; partially
+  // filled rows are kept (blank titles get a placeholder) so resumed drafts
+  // show what was entered. Publish runs full validation first.
+  const normalizeForSave = (mode: SaveMode): Module[] => {
+    const draft = mode === "draft";
+    return modules
+      .map((module, i) => {
+        const sessions = module.sessions
+          .filter((s) => !draft || s.title.trim() || s.videoUrl.trim())
+          .map((s, j) => ({
+            ...s,
+            title: s.title.trim() || `Session ${j + 1}`,
+            videoUrl: s.videoUrl.trim(),
+          }));
+        const quiz = module.quiz
+          .filter(
+            (q) =>
+              !draft ||
+              q.question.trim() ||
+              q.options.some((o) => o.trim())
+          )
+          .map((q) => ({
+            ...q,
+            question: q.question.trim(),
+            options: q.options.map((o) => o.trim()),
+            correctAnswer: Math.min(
+              Math.max(0, q.correctAnswer || 0),
+              Math.max(0, q.options.length - 1)
+            ),
+          }));
+        return {
+          ...module,
+          title: module.title.trim() || `Module ${i + 1}`,
+          description: module.description.trim(),
+          sessions,
+          quiz,
+          passingScore:
+            Number.isFinite(module.passingScore) &&
+            module.passingScore >= 1 &&
+            module.passingScore <= 100
+              ? module.passingScore
+              : 65,
+        };
+      })
+      .filter(
+        (module) =>
+          !draft ||
+          module.dbId ||
+          module.title.trim() ||
+          module.sessions.length > 0 ||
+          module.quiz.length > 0
       );
-      navigate("/dashboard/instructor");
+  };
+
+  const saveCourseMutation = useMutation({
+    mutationFn: async (mode: SaveMode) => {
+      if (!profile?.id) throw new Error("Not authenticated");
+      if (!title.trim()) {
+        throw new Error("Give your course a title before saving a draft");
+      }
+      if (mode === "publish") {
+        const validationError = validateCourse();
+        if (validationError) throw new Error(validationError);
+      } else if (price.trim() !== "") {
+        const parsed = Number(price);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          throw new Error("Price must be 0 or more (leave blank or 0 for a free course)");
+        }
+      }
+
+      const publish =
+        mode === "publish" ? true : mode === "draft" ? false : isPublished;
+      const toSave = normalizeForSave(mode);
+
+      // 1. Course row (insert once, then update the same course).
+      const courseFields = {
+        title: title.trim(),
+        description: description.trim() || null,
+        price: price.trim() === "" ? 0 : Number(price),
+        category,
+        is_practical: isPractical,
+        thumbnail_url: thumbnailUrl.trim() || null,
+        is_published: publish,
+      };
+
+      let savedCourseId = courseId;
+      if (savedCourseId) {
+        const { data, error } = await supabase
+          .from("courses")
+          .update(courseFields)
+          .eq("id", savedCourseId)
+          .select("id")
+          .maybeSingle();
+        if (error) throw error;
+        if (!data) {
+          throw new Error(
+            "Could not save this course — it may not belong to your account."
+          );
+        }
+      } else {
+        const { data, error } = await supabase
+          .from("courses")
+          .insert({ ...courseFields, instructor_id: profile.id })
+          .select("id")
+          .single();
+        if (error) throw error;
+        savedCourseId = data.id;
+      }
+
+      // 2. Modules: update kept, insert new, delete removed.
+      const { data: existingModules, error: existingModulesError } = await supabase
+        .from("modules")
+        .select("id")
+        .eq("course_id", savedCourseId);
+      if (existingModulesError) throw existingModulesError;
+      const existingModuleIds = new Set((existingModules ?? []).map((m) => m.id));
+      const keptModuleIds = new Set<string>();
+      const savedModules: Module[] = [];
+
+      for (let i = 0; i < toSave.length; i++) {
+        const module = toSave[i];
+        const moduleFields = {
+          title: module.title,
+          description: module.description || null,
+          order_index: i,
+        };
+        let moduleDbId: string;
+        if (module.dbId && existingModuleIds.has(module.dbId)) {
+          const { error } = await supabase
+            .from("modules").update(moduleFields).eq("id", module.dbId);
+          if (error) throw error;
+          moduleDbId = module.dbId;
+        } else {
+          const { data, error } = await supabase
+            .from("modules")
+            .insert({ ...moduleFields, course_id: savedCourseId })
+            .select("id").single();
+          if (error) throw error;
+          moduleDbId = data.id;
+        }
+        keptModuleIds.add(moduleDbId);
+
+        // 3. Sessions for this module.
+        const { data: existingSessions, error: existingSessionsError } = await supabase
+          .from("sessions").select("id").eq("module_id", moduleDbId);
+        if (existingSessionsError) throw existingSessionsError;
+        const existingSessionIds = new Set((existingSessions ?? []).map((s) => s.id));
+        const keptSessionIds = new Set<string>();
+        const savedSessions: Session[] = [];
+
+        for (let j = 0; j < module.sessions.length; j++) {
+          const session = module.sessions[j];
+          const sessionFields = {
+            title: session.title,
+            video_url: session.videoUrl || null,
+            duration_minutes: session.duration || null,
+            order_index: j,
+          };
+          let sessionDbId: string;
+          if (session.dbId && existingSessionIds.has(session.dbId)) {
+            const { error } = await supabase
+              .from("sessions").update(sessionFields).eq("id", session.dbId);
+            if (error) throw error;
+            sessionDbId = session.dbId;
+          } else {
+            const { data, error } = await supabase
+              .from("sessions")
+              .insert({ ...sessionFields, module_id: moduleDbId })
+              .select("id").single();
+            if (error) throw error;
+            sessionDbId = data.id;
+          }
+          keptSessionIds.add(sessionDbId);
+          savedSessions.push({ ...session, dbId: sessionDbId });
+        }
+        const removedSessionIds = [...existingSessionIds].filter(
+          (id) => !keptSessionIds.has(id)
+        );
+        if (removedSessionIds.length > 0) {
+          const { error } = await supabase
+            .from("sessions").delete().in("id", removedSessionIds);
+          if (error) throw error;
+        }
+
+        // 4. Quiz + questions for this module.
+        const { data: existingQuizzes, error: existingQuizzesError } = await supabase
+          .from("quizzes").select("id").eq("module_id", moduleDbId);
+        if (existingQuizzesError) throw existingQuizzesError;
+        const existingQuizIds = (existingQuizzes ?? []).map((q) => q.id);
+        let savedQuizId: string | undefined;
+        const savedQuestions: QuizQuestion[] = [];
+
+        if (module.quiz.length > 0) {
+          const quizFields = {
+            title: `${module.title} Quiz`,
+            passing_score: module.passingScore,
+          };
+          if (module.quizId && existingQuizIds.includes(module.quizId)) {
+            const { error } = await supabase
+              .from("quizzes").update(quizFields).eq("id", module.quizId);
+            if (error) throw error;
+            savedQuizId = module.quizId;
+          } else if (existingQuizIds.length > 0) {
+            const { error } = await supabase
+              .from("quizzes").update(quizFields).eq("id", existingQuizIds[0]);
+            if (error) throw error;
+            savedQuizId = existingQuizIds[0];
+          } else {
+            const { data, error } = await supabase
+              .from("quizzes")
+              .insert({ ...quizFields, module_id: moduleDbId })
+              .select("id").single();
+            if (error) throw error;
+            savedQuizId = data.id;
+          }
+          // Remove any extra quiz rows for this module (one quiz per module).
+          const extraQuizIds = existingQuizIds.filter((id) => id !== savedQuizId);
+          if (extraQuizIds.length > 0) {
+            const { error } = await supabase
+              .from("quizzes").delete().in("id", extraQuizIds);
+            if (error) throw error;
+          }
+
+          const { data: existingQuestions, error: existingQuestionsError } = await supabase
+            .from("quiz_questions").select("id").eq("quiz_id", savedQuizId);
+          if (existingQuestionsError) throw existingQuestionsError;
+          const existingQuestionIds = new Set(
+            (existingQuestions ?? []).map((q) => q.id)
+          );
+          const keptQuestionIds = new Set<string>();
+
+          for (let k = 0; k < module.quiz.length; k++) {
+            const question = module.quiz[k];
+            const questionFields = {
+              question: question.question,
+              options: question.options,
+              correct_answer: question.correctAnswer,
+              order_index: k,
+            };
+            let questionDbId: string;
+            if (question.dbId && existingQuestionIds.has(question.dbId)) {
+              const { error } = await supabase
+                .from("quiz_questions").update(questionFields).eq("id", question.dbId);
+              if (error) throw error;
+              questionDbId = question.dbId;
+            } else {
+              const { data, error } = await supabase
+                .from("quiz_questions")
+                .insert({ ...questionFields, quiz_id: savedQuizId })
+                .select("id").single();
+              if (error) throw error;
+              questionDbId = data.id;
+            }
+            keptQuestionIds.add(questionDbId);
+            savedQuestions.push({ ...question, dbId: questionDbId });
+          }
+          const removedQuestionIds = [...existingQuestionIds].filter(
+            (id) => !keptQuestionIds.has(id)
+          );
+          if (removedQuestionIds.length > 0) {
+            const { error } = await supabase
+              .from("quiz_questions").delete().in("id", removedQuestionIds);
+            if (error) throw error;
+          }
+        } else if (existingQuizIds.length > 0) {
+          const { error } = await supabase
+            .from("quizzes").delete().in("id", existingQuizIds);
+          if (error) throw error;
+        }
+
+        savedModules.push({
+          ...module,
+          dbId: moduleDbId,
+          quizId: savedQuizId,
+          sessions: savedSessions,
+          quiz: savedQuestions,
+        });
+      }
+
+      const removedModuleIds = [...existingModuleIds].filter(
+        (id) => !keptModuleIds.has(id)
+      );
+      if (removedModuleIds.length > 0) {
+        const { error } = await supabase
+          .from("modules").delete().in("id", removedModuleIds);
+        if (error) throw error;
+      }
+
+      return { courseId: savedCourseId, publish, savedModules };
+    },
+    onSuccess: ({ courseId: savedId, publish, savedModules }, mode) => {
+      queryClient.invalidateQueries({ queryKey: ["instructor-courses"] });
+      queryClient.invalidateQueries({ queryKey: ["discover-courses"] });
+      setCourseId(savedId);
+      setIsPublished(publish);
+      if (savedModules.length > 0) setModules(savedModules);
+      setLastSavedAt(new Date());
+      // Point the URL at the edit route so a refresh resumes this draft
+      // instead of starting a new course (without remounting the wizard).
+      if (!routeCourseId) {
+        window.history.replaceState(
+          null,
+          "",
+          `/dashboard/instructor/courses/${savedId}/edit`
+        );
+      }
+      if (mode === "publish") {
+        toast.success("Course published — it's now visible to students");
+        navigate("/dashboard/instructor");
+      } else if (mode === "save") {
+        toast.success("Changes saved");
+        navigate("/dashboard/instructor");
+      } else {
+        toast.success(
+          "Draft saved — keep editing, or come back later from your dashboard"
+        );
+      }
     },
     onError: (error) => {
       console.error(error);
       toast.error(
-        error instanceof Error ? error.message : "Failed to create course. Please try again."
+        error instanceof Error ? error.message : "Failed to save course. Please try again."
       );
     }
   });
@@ -321,6 +660,12 @@ export default function CourseBuilderWizard() {
   };
 
   const removeModule = (index: number) => {
+    if (
+      modules[index].dbId &&
+      !window.confirm(
+        `Remove "${modules[index].title}"? Its sessions, quiz, and related student progress will be deleted when you save.`
+      )
+    ) return;
     if (modules.length > 1) {
       setModules(modules.filter((_, i) => i !== index));
       if (selectedModuleIndex >= modules.length - 1) {
@@ -348,13 +693,20 @@ export default function CourseBuilderWizard() {
   };
 
   const removeSession = (moduleIndex: number, sessionIndex: number) => {
-    const updated = [...modules];
-    if (updated[moduleIndex].sessions.length > 1) {
-      updated[moduleIndex].sessions = updated[moduleIndex].sessions.filter(
-        (_, i) => i !== sessionIndex
-      );
-      setModules(updated);
-    }
+    const session = modules[moduleIndex].sessions[sessionIndex];
+    if (
+      session.dbId &&
+      !window.confirm(
+        `Remove "${session.title}"? Student progress for this session will be deleted when you save.`
+      )
+    ) return;
+    const updated = modules.map((m, i) =>
+      i === moduleIndex ? { ...m, sessions: [...m.sessions] } : m
+    );
+    updated[moduleIndex].sessions = updated[moduleIndex].sessions.filter(
+      (_, i) => i !== sessionIndex
+    );
+    setModules(updated);
   };
 
   const moveModule = (index: number, direction: -1 | 1) => {
@@ -407,7 +759,14 @@ export default function CourseBuilderWizard() {
   };
 
   const removeQuestion = (moduleIndex: number, questionIndex: number) => {
-    const updated = [...modules];
+    const question = modules[moduleIndex].quiz[questionIndex];
+    if (
+      question.dbId &&
+      !window.confirm("Remove this saved quiz question? It will be deleted when you save.")
+    ) return;
+    const updated = modules.map((m, i) =>
+      i === moduleIndex ? { ...m, quiz: [...m.quiz] } : m
+    );
     updated[moduleIndex].quiz = updated[moduleIndex].quiz.filter(
       (_, i) => i !== questionIndex
     );
@@ -458,14 +817,50 @@ export default function CourseBuilderWizard() {
     }
   };
 
-  const handleSave = (publish: boolean) => {
-    const validationError = validateCourse();
-    if (validationError) {
-      toast.error(validationError);
+  const handleSave = (mode: SaveMode) => {
+    if (mode === "publish") {
+      const validationError = validateCourse();
+      if (validationError) {
+        toast.error(validationError);
+        return;
+      }
+    }
+    if (!title.trim()) {
+      toast.error("Give your course a title before saving");
+      setCurrentStep(1);
       return;
     }
-    createCourseMutation.mutate(publish);
+    saveCourseMutation.mutate(mode);
   };
+
+  const isEditing = !!courseId;
+  const savePending = saveCourseMutation.isPending;
+  const pendingMode = saveCourseMutation.variables;
+
+  if (loadingCourse) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <div className="flex flex-col items-center gap-4">
+          <Loader2 className="w-8 h-8 animate-spin text-sprint" />
+          <p className="text-muted-foreground">Loading course...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center px-6">
+        <div className="text-center space-y-4">
+          <BookOpen className="w-12 h-12 text-muted-foreground mx-auto" />
+          <p className="text-foreground font-medium">{loadError}</p>
+          <Button variant="sprint" onClick={() => navigate("/dashboard/instructor")}>
+            Back to dashboard
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-background">
@@ -482,9 +877,14 @@ export default function CourseBuilderWizard() {
                 <ArrowLeft className="w-5 h-5" />
               </Button>
               <div>
-                <h1 className="text-xl font-bold text-foreground">Create New Course</h1>
+                <h1 className="text-xl font-bold text-foreground">
+                  {isEditing ? (isPublished ? "Edit Course" : "Edit Draft Course") : "Create New Course"}
+                </h1>
                 <p className="text-sm text-muted-foreground">
                   Step {currentStep} of {STEPS.length}
+                  {isEditing && (isPublished ? " • Published" : " • Draft")}
+                  {lastSavedAt &&
+                    ` • Saved ${lastSavedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`}
                 </p>
               </div>
             </div>
@@ -535,7 +935,7 @@ export default function CourseBuilderWizard() {
               <div>
                 <h2 className="text-2xl font-bold text-foreground mb-2">Course Details</h2>
                 <p className="text-muted-foreground">
-                  Start with the basic information about your course
+                  Start with the basic information about your course. You can Save Draft at any step and continue later.
                 </p>
               </div>
 
@@ -551,7 +951,7 @@ export default function CourseBuilderWizard() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="description">Description *</Label>
+                  <Label htmlFor="description">Description (required to publish)</Label>
                   <Textarea
                     id="description"
                     placeholder="What will students learn in this course?"
@@ -747,10 +1147,11 @@ export default function CourseBuilderWizard() {
                             placeholder="Min"
                             className="w-20"
                           />
-                          {module.sessions.length > 1 && (
+                          {(
                             <Button
                               variant="ghost"
                               size="icon"
+                              aria-label={`Remove ${session.title}`}
                               onClick={() => removeSession(moduleIndex, sessionIndex)}
                               className="text-muted-foreground hover:text-destructive"
                             >
@@ -918,9 +1319,9 @@ export default function CourseBuilderWizard() {
               className="space-y-6"
             >
               <div>
-                <h2 className="text-2xl font-bold text-foreground mb-2">Review & Publish</h2>
+                <h2 className="text-2xl font-bold text-foreground mb-2">Review & {isPublished ? "Save" : "Publish"}</h2>
                 <p className="text-muted-foreground">
-                  Review your course before publishing
+                  Review your course before saving
                 </p>
               </div>
 
@@ -981,10 +1382,20 @@ export default function CourseBuilderWizard() {
 
                 <div className="bg-warning/10 border border-warning/20 rounded-xl p-4">
                   <p className="text-sm text-warning-foreground">
-                    <strong>Save Draft</strong> keeps the course unpublished and
-                    visible only to you. <strong>Publish Course</strong> makes it
-                    visible to students right away. Either way you can change
-                    its visibility later from your dashboard.
+                    {isPublished ? (
+                      <>
+                        <strong>Save Changes</strong> updates the live course and
+                        keeps it published. <strong>Save as Draft</strong>{" "}
+                        unpublishes it so students can no longer see it.
+                      </>
+                    ) : (
+                      <>
+                        <strong>Save Draft</strong> keeps the course unpublished
+                        and visible only to you, so you can continue later from
+                        your dashboard. <strong>Publish Course</strong> makes it
+                        visible to students right away.
+                      </>
+                    )}
                   </p>
                 </div>
               </div>
@@ -992,49 +1403,88 @@ export default function CourseBuilderWizard() {
           )}
         </AnimatePresence>
 
-        {/* Navigation */}
-        <div className="flex justify-between mt-8 pt-6 border-t border-border">
+        {/* Navigation — Save Draft is available on every step so work can
+            be saved along the way and resumed later from the dashboard. */}
+        <div className="flex flex-wrap gap-3 justify-between mt-8 pt-6 border-t border-border">
           <Button
             variant="outline"
             onClick={handleBack}
-            disabled={currentStep === 1}
+            disabled={currentStep === 1 || savePending}
           >
             <ArrowLeft className="w-4 h-4 mr-2" />
             Back
           </Button>
 
-          {currentStep < 4 ? (
-            <Button variant="sprint" onClick={handleNext}>
-              Next
-              <ArrowRight className="w-4 h-4 ml-2" />
+          <div className="flex flex-wrap gap-3">
+            <Button
+              variant="outline"
+              onClick={() => handleSave("draft")}
+              disabled={savePending}
+            >
+              {savePending && pendingMode === "draft" ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  Saving draft...
+                </>
+              ) : (
+                <>
+                  <Save className="w-4 h-4 mr-2" />
+                  {isPublished ? "Save as Draft" : "Save Draft"}
+                </>
+              )}
             </Button>
-          ) : (
-            <div className="flex gap-3">
+
+            {currentStep < 4 ? (
+              <>
+                {isPublished && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => handleSave("save")}
+                    disabled={savePending}
+                  >
+                    {savePending && pendingMode === "save" ? (
+                      <>
+                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                        Saving...
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-4 h-4 mr-2" />
+                        Save Changes
+                      </>
+                    )}
+                  </Button>
+                )}
+                <Button variant="sprint" onClick={handleNext} disabled={savePending}>
+                  Next
+                  <ArrowRight className="w-4 h-4 ml-2" />
+                </Button>
+              </>
+            ) : isPublished ? (
               <Button
-                variant="outline"
-                onClick={() => handleSave(false)}
-                disabled={createCourseMutation.isPending}
+                variant="sprint"
+                onClick={() => handleSave("save")}
+                disabled={savePending}
               >
-                {createCourseMutation.isPending &&
-                createCourseMutation.variables === false ? (
+                {savePending && pendingMode === "save" ? (
                   <>
                     <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    Saving draft...
+                    Saving...
                   </>
                 ) : (
                   <>
-                    <Save className="w-4 h-4 mr-2" />
-                    Save Draft
+                    <Check className="w-4 h-4 mr-2" />
+                    Save Changes
                   </>
                 )}
               </Button>
+            ) : (
               <Button
                 variant="sprint"
-                onClick={() => handleSave(true)}
-                disabled={createCourseMutation.isPending}
+                onClick={() => handleSave("publish")}
+                disabled={savePending}
               >
-                {createCourseMutation.isPending &&
-                createCourseMutation.variables === true ? (
+                {savePending && pendingMode === "publish" ? (
                   <>
                     <Loader2 className="w-4 h-4 mr-2 animate-spin" />
                     Publishing...
@@ -1046,8 +1496,8 @@ export default function CourseBuilderWizard() {
                   </>
                 )}
               </Button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </main>
     </div>
