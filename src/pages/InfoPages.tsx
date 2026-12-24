@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Navbar } from "@/components/landing/Navbar";
 import { Footer } from "@/components/landing/Footer";
@@ -7,7 +7,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
-import { BookOpen, Check, Copy, Mail } from "lucide-react";
+import { BookOpen, Check, Loader2, Send } from "lucide-react";
+import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/hooks/useAuth";
 
 export type InfoSlug =
   | "pricing" | "enterprise" | "about" | "careers" | "blog" | "press"
@@ -39,104 +41,171 @@ function Section({ heading, children }: { heading: string; children: ReactNode }
 }
 
 /**
- * Contact form with honest behaviour: there is no published support inbox yet,
- * so instead of faking a submission it validates the message, then lets the
- * visitor copy it or open their own email app with it prefilled (they add the
- * recipient). Swap in a real address here once one exists.
+ * Contact form backed by the public.contact_messages table. Submissions are
+ * stored in Supabase and read from the admin dashboard inbox — no email is
+ * sent (there is no Resend account / verified domain yet), so admins reply
+ * from their own email app. Requires migration
+ * 20261224200000_contact_messages.sql; until it is applied, submissions
+ * fail honestly instead of pretending to succeed.
  */
-function ContactForm({ defaultSubject = "" }: { defaultSubject?: string }) {
+interface ContactMessageInsert {
+  name: string;
+  email: string;
+  subject: string | null;
+  message: string;
+  source: string;
+  user_id: string | null;
+}
+
+function ContactForm({
+  defaultSubject = "",
+  source = "contact",
+}: {
+  defaultSubject?: string;
+  source?: string;
+}) {
+  const { user } = useAuth();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [subject, setSubject] = useState(defaultSubject);
   const [message, setMessage] = useState("");
+  // Honeypot: hidden from humans; bots that fill it get a fake success and
+  // nothing is inserted.
+  const [website, setWebsite] = useState("");
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [ready, setReady] = useState(false);
-
-  const body = useMemo(
-    () => `Hi SkillSprint team,\n\n${message}\n\n— ${name} (${email})`,
-    [message, name, email],
-  );
-  const mailtoHref = `mailto:?subject=${encodeURIComponent(subject || "SkillSprint enquiry")}&body=${encodeURIComponent(body)}`;
+  const [sending, setSending] = useState(false);
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const validate = () => {
     const next: Record<string, string> = {};
     if (!name.trim()) next.name = "Please enter your name.";
+    else if (name.trim().length > 120) next.name = "Name must be 120 characters or fewer.";
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) next.email = "Please enter a valid email address.";
+    else if (email.trim().length > 254) next.email = "Email must be 254 characters or fewer.";
     if (!subject.trim()) next.subject = "Please add a subject.";
+    else if (subject.trim().length > 200) next.subject = "Subject must be 200 characters or fewer.";
     if (message.trim().length < 10) next.message = "Please write a message of at least 10 characters.";
+    else if (message.trim().length > 5000) next.message = "Message must be 5,000 characters or fewer.";
     setErrors(next);
     return Object.keys(next).length === 0;
   };
 
-  const onSubmit = (e: FormEvent) => {
+  const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!validate()) {
-      setReady(false);
+    setSubmitError(null);
+    if (!validate()) return;
+
+    const trimmedEmail = email.trim();
+    if (website.trim()) {
+      // Honeypot filled: behave as if it worked, store nothing.
+      setSentTo(trimmedEmail);
       return;
     }
-    setReady(true);
-  };
 
-  const copyMessage = async () => {
+    setSending(true);
     try {
-      await navigator.clipboard.writeText(`Subject: ${subject}\n\n${body}`);
-      toast.success("Message copied — paste it into your email app.");
-    } catch {
-      toast.error("Copying failed; select the text above and copy it manually.");
+      // contact_messages is not in the generated Database types yet.
+      const client = supabase as unknown as {
+        from: (table: string) => {
+          insert: (row: ContactMessageInsert) => Promise<{ error: { message: string } | null }>;
+        };
+      };
+      const { error } = await client.from("contact_messages").insert({
+        name: name.trim(),
+        email: trimmedEmail,
+        subject: subject.trim() || null,
+        message: message.trim(),
+        source,
+        user_id: user?.id ?? null,
+      });
+      if (error) throw error;
+      setSentTo(trimmedEmail);
+      setName("");
+      setEmail("");
+      setSubject(defaultSubject);
+      setMessage("");
+      setErrors({});
+      toast.success("Message sent — thank you for writing to us.");
+    } catch (error) {
+      console.error("Failed to send contact message:", error);
+      setSubmitError(
+        "We couldn't send your message right now. Please try again in a little while — your text is still here, so nothing is lost."
+      );
+      toast.error("Couldn't send your message. Please try again later.");
+    } finally {
+      setSending(false);
     }
   };
 
   const fieldError = (key: string) =>
     errors[key] ? <p className="text-sm text-destructive mt-1">{errors[key]}</p> : null;
 
+  if (sentTo) {
+    return (
+      <div className="border border-border rounded-xl p-5 bg-card space-y-3">
+        <p className="flex items-center gap-2 text-foreground font-medium">
+          <Check className="w-5 h-5 text-success" /> Message sent
+        </p>
+        <p className="text-sm">
+          Thanks for getting in touch — we&apos;ll get back to you at{" "}
+          <span className="font-medium text-foreground">{sentTo}</span>.
+        </p>
+        <Button type="button" variant="outline" size="sm" onClick={() => setSentTo(null)}>
+          Send another message
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <form onSubmit={onSubmit} noValidate className="border border-border rounded-xl p-5 bg-card space-y-4">
       <p className="text-sm">
-        This form doesn&apos;t send anything by itself. Fill it in and we&apos;ll prepare a message you can
-        copy, or open in your email app — you add the recipient and press send there.
+        Send us a message and it will land in our inbox — we&apos;ll reply to the email address you give us.
       </p>
       <div>
         <Label htmlFor="contact-name">Your name</Label>
-        <Input id="contact-name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
+        <Input id="contact-name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" maxLength={120} disabled={sending} />
         {fieldError("name")}
       </div>
       <div>
         <Label htmlFor="contact-email">Your email</Label>
-        <Input id="contact-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
+        <Input id="contact-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" maxLength={254} disabled={sending} />
         {fieldError("email")}
       </div>
       <div>
         <Label htmlFor="contact-subject">Subject</Label>
-        <Input id="contact-subject" value={subject} onChange={(e) => setSubject(e.target.value)} />
+        <Input id="contact-subject" value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={200} disabled={sending} />
         {fieldError("subject")}
       </div>
       <div>
         <Label htmlFor="contact-message">Message</Label>
-        <Textarea id="contact-message" value={message} onChange={(e) => setMessage(e.target.value)} rows={6} />
+        <Textarea id="contact-message" value={message} onChange={(e) => setMessage(e.target.value)} rows={6} maxLength={5000} disabled={sending} />
         {fieldError("message")}
       </div>
-      <Button type="submit" variant="sprint">Prepare message</Button>
-
-      {ready && (
-        <div className="border border-border rounded-lg p-4 bg-muted/50 space-y-3">
-          <p className="text-sm text-foreground font-medium">Your message is ready — it has not been sent yet.</p>
-          <pre className="whitespace-pre-wrap text-sm bg-background border border-border rounded-lg p-3">{`Subject: ${subject}\n\n${body}`}</pre>
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" size="sm" onClick={copyMessage}>
-              <Copy className="w-4 h-4" /> Copy message
-            </Button>
-            <a href={mailtoHref}>
-              <Button type="button" variant="outline" size="sm">
-                <Mail className="w-4 h-4" /> Open in my email app
-              </Button>
-            </a>
-          </div>
-          <p className="text-xs">
-            The email opens without a recipient because we haven&apos;t published a support address yet —
-            add the address you were given (for example by your instructor) before sending.
-          </p>
-        </div>
+      {/* Honeypot — visually hidden, not for humans */}
+      <div className="hidden" aria-hidden="true">
+        <Label htmlFor="contact-website">Website</Label>
+        <Input
+          id="contact-website"
+          value={website}
+          onChange={(e) => setWebsite(e.target.value)}
+          autoComplete="off"
+          tabIndex={-1}
+        />
+      </div>
+      {submitError && (
+        <p className="text-sm text-destructive border border-destructive/30 bg-destructive/5 rounded-lg px-3 py-2">
+          {submitError}
+        </p>
       )}
+      <Button type="submit" variant="sprint" disabled={sending}>
+        {sending ? (
+          <><Loader2 className="w-4 h-4 animate-spin" /> Sending…</>
+        ) : (
+          <><Send className="w-4 h-4" /> Send message</>
+        )}
+      </Button>
     </form>
   );
 }
@@ -204,7 +273,7 @@ function EnterprisePage() {
           need and we&apos;ll talk through what&apos;s possible now and what&apos;s coming.
         </p>
       </Section>
-      <ContactForm defaultSubject="SkillSprint for my team" />
+      <ContactForm defaultSubject="SkillSprint for my team" source="enterprise" />
     </Layout>
   );
 }
@@ -255,7 +324,7 @@ function CareersPage() {
         </p>
         <Link to="/auth?mode=signup&role=instructor"><Button variant="outline">Become an instructor</Button></Link>
       </Section>
-      <ContactForm defaultSubject="Working at SkillSprint" />
+      <ContactForm defaultSubject="Working at SkillSprint" source="careers" />
     </Layout>
   );
 }
@@ -289,7 +358,7 @@ function PressPage() {
           outlet and deadline, and we&apos;ll get back to you.
         </p>
       </Section>
-      <ContactForm defaultSubject="Press enquiry" />
+      <ContactForm defaultSubject="Press enquiry" source="press" />
     </Layout>
   );
 }
@@ -330,7 +399,7 @@ function HelpPage() {
       <Section heading="Still stuck?">
         <p>Send us the details — what you were trying to do, and any error message you saw — using the form below.</p>
       </Section>
-      <ContactForm defaultSubject="Help request" />
+      <ContactForm defaultSubject="Help request" source="help" />
     </Layout>
   );
 }
@@ -345,7 +414,7 @@ function ContactPage() {
           course, your instructor is usually the fastest route.
         </p>
       </Section>
-      <ContactForm />
+      <ContactForm source="contact" />
     </Layout>
   );
 }

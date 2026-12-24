@@ -52,6 +52,10 @@ import {
   Trash2,
   Globe,
   EyeOff,
+  Inbox,
+  Mail,
+  Archive,
+  Reply,
 } from "lucide-react";
 import { toast } from "sonner";
 import AnalyticsCharts from "@/components/admin/AnalyticsCharts";
@@ -102,6 +106,39 @@ interface Course {
     enrollments: number;
   };
 }
+
+type ContactMessageStatus = "new" | "read" | "replied" | "archived";
+
+interface ContactMessage {
+  id: string;
+  name: string;
+  email: string;
+  subject: string | null;
+  message: string;
+  source: string | null;
+  status: ContactMessageStatus;
+  user_id: string | null;
+  created_at: string;
+}
+
+// contact_messages is not in the generated Database types yet.
+const contactMessagesTable = () =>
+  (supabase as unknown as {
+    from: (table: string) => {
+      select: (columns: string) => {
+        order: (
+          column: string,
+          options: { ascending: boolean }
+        ) => Promise<{ data: ContactMessage[] | null; error: { message: string } | null }>;
+      };
+      update: (values: { status: ContactMessageStatus; updated_at: string }) => {
+        eq: (column: string, value: string) => Promise<{ error: { message: string } | null }>;
+      };
+      delete: () => {
+        eq: (column: string, value: string) => Promise<{ error: { message: string } | null }>;
+      };
+    };
+  }).from("contact_messages");
 
 interface WithdrawalRequest {
   id: string;
@@ -227,6 +264,50 @@ export default function AdminDashboard() {
       if (error) throw error;
       return data as WithdrawalRequest[];
     }
+  });
+
+  // Fetch contact-form messages (admin inbox). If the migration has not
+  // been applied yet the query errors; the Messages tab explains that
+  // instead of breaking the rest of the dashboard.
+  const {
+    data: contactMessages,
+    isLoading: messagesLoading,
+    isError: messagesError,
+  } = useQuery({
+    queryKey: ["contact-messages"],
+    queryFn: async () => {
+      const { data, error } = await contactMessagesTable()
+        .select("*")
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      return data ?? [];
+    },
+    retry: false,
+  });
+
+  const updateMessageStatusMutation = useMutation({
+    mutationFn: async ({ id, status }: { id: string; status: ContactMessageStatus }) => {
+      const { error } = await contactMessagesTable()
+        .update({ status, updated_at: new Date().toISOString() })
+        .eq("id", id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["contact-messages"] });
+    },
+    onError: () => toast.error("Failed to update message status"),
+  });
+
+  const deleteMessageMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await contactMessagesTable().delete().eq("id", id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["contact-messages"] });
+      toast.success("Message deleted");
+    },
+    onError: () => toast.error("Failed to delete message"),
   });
 
   // Approve verification mutation
@@ -402,6 +483,7 @@ export default function AdminDashboard() {
 
   const pendingVerifications = verificationRequests?.filter(r => r.status === "pending") || [];
   const pendingWithdrawals = withdrawalRequests?.filter(w => w.status === "pending") || [];
+  const newMessages = contactMessages?.filter(m => m.status === "new") || [];
 
   // Filter users by search
   const filteredUsers = allUsers?.filter(u =>
@@ -415,6 +497,7 @@ export default function AdminDashboard() {
     { id: "users", label: "Users", icon: Users, badge: 0 },
     { id: "courses", label: "Courses", icon: BookOpen, badge: 0 },
     { id: "withdrawals", label: "Withdrawals", icon: DollarSign, badge: pendingWithdrawals.length },
+    { id: "messages", label: "Messages", icon: Inbox, badge: newMessages.length },
     { id: "analytics", label: "Analytics", icon: BarChart3, badge: 0 },
   ];
 
@@ -511,6 +594,22 @@ export default function AdminDashboard() {
             {pendingWithdrawals.length > 0 && (
               <span className="ml-auto px-2 py-0.5 rounded-full bg-warning text-warning-foreground text-xs">
                 {pendingWithdrawals.length}
+              </span>
+            )}
+          </button>
+          <button
+            onClick={() => setActiveTab("messages")}
+            className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-colors ${
+              activeTab === "messages"
+                ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                : "text-sidebar-foreground hover:bg-sidebar-accent/50"
+            }`}
+          >
+            <Inbox className="w-5 h-5" />
+            Messages
+            {newMessages.length > 0 && (
+              <span className="ml-auto px-2 py-0.5 rounded-full bg-sprint text-sprint-foreground text-xs">
+                {newMessages.length}
               </span>
             )}
           </button>
@@ -1182,6 +1281,127 @@ export default function AdminDashboard() {
                 <div className="text-center py-12 bg-muted rounded-xl">
                   <DollarSign className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
                   <p className="text-muted-foreground">No withdrawal requests</p>
+                </div>
+              )}
+            </motion.div>
+          )}
+
+          {/* Messages Tab (contact-form inbox) */}
+          {activeTab === "messages" && (
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+              <h2 className="text-xl font-bold text-foreground mb-2">Contact Messages</h2>
+              <p className="text-sm text-muted-foreground mb-4">
+                Messages sent from the contact, help, enterprise, careers, and press forms.
+                Reply opens your own email app addressed to the sender — no email is sent
+                from the platform yet.
+              </p>
+
+              {messagesLoading ? (
+                <div className="text-center py-12 bg-muted rounded-xl">
+                  <p className="text-muted-foreground">Loading messages…</p>
+                </div>
+              ) : messagesError ? (
+                <div className="text-center py-12 bg-muted rounded-xl px-4">
+                  <Inbox className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
+                  <p className="text-muted-foreground">
+                    The inbox isn&apos;t available yet. If this is a fresh setup, apply the
+                    contact-messages database migration in Supabase, then reload this page.
+                  </p>
+                </div>
+              ) : contactMessages && contactMessages.length > 0 ? (
+                <div className="space-y-4">
+                  {contactMessages.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className={`bg-card border rounded-xl p-4 space-y-3 ${
+                        msg.status === "new" ? "border-sprint/60" : "border-border"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-card-foreground">
+                            {msg.subject || "(No subject)"}
+                          </p>
+                          <p className="text-sm text-muted-foreground">
+                            {msg.name} • {msg.email}
+                            {msg.source ? ` • via ${msg.source}` : ""}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {formatDate(msg.created_at)}
+                          </p>
+                        </div>
+                        <Badge variant={msg.status === "new" ? "default" : "secondary"}>
+                          {msg.status}
+                        </Badge>
+                      </div>
+                      <p className="text-sm text-muted-foreground whitespace-pre-wrap">{msg.message}</p>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <a
+                          href={`mailto:${encodeURIComponent(msg.email)}?subject=${encodeURIComponent(
+                            `Re: ${msg.subject || "Your SkillSprint message"}`
+                          )}`}
+                        >
+                          <Button variant="sprint" size="sm">
+                            <Reply className="w-4 h-4 mr-1" /> Reply by email
+                          </Button>
+                        </a>
+                        {msg.status === "new" && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={updateMessageStatusMutation.isPending}
+                            onClick={() =>
+                              updateMessageStatusMutation.mutate({ id: msg.id, status: "read" })
+                            }
+                          >
+                            <Mail className="w-4 h-4 mr-1" /> Mark read
+                          </Button>
+                        )}
+                        {msg.status !== "replied" && msg.status !== "archived" && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={updateMessageStatusMutation.isPending}
+                            onClick={() =>
+                              updateMessageStatusMutation.mutate({ id: msg.id, status: "replied" })
+                            }
+                          >
+                            <CheckCircle className="w-4 h-4 mr-1" /> Mark replied
+                          </Button>
+                        )}
+                        {msg.status !== "archived" && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={updateMessageStatusMutation.isPending}
+                            onClick={() =>
+                              updateMessageStatusMutation.mutate({ id: msg.id, status: "archived" })
+                            }
+                          >
+                            <Archive className="w-4 h-4 mr-1" /> Archive
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="text-destructive hover:text-destructive"
+                          disabled={deleteMessageMutation.isPending}
+                          onClick={() => {
+                            if (window.confirm("Delete this message permanently?")) {
+                              deleteMessageMutation.mutate(msg.id);
+                            }
+                          }}
+                        >
+                          <Trash2 className="w-4 h-4 mr-1" /> Delete
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-center py-12 bg-muted rounded-xl">
+                  <Inbox className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
+                  <p className="text-muted-foreground">No contact messages yet</p>
                 </div>
               )}
             </motion.div>
