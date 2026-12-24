@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { ArrowRight, BookOpen, Loader2, Users } from "lucide-react";
+import { ArrowRight, BadgeCheck, BookOpen, Loader2, Users } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 
@@ -22,7 +22,7 @@ interface FeaturedCourse {
   price: number | null;
   is_practical: boolean | null;
   category: string | null;
-  instructor: { full_name: string | null } | null;
+  instructor: { full_name: string | null; is_verified_expert: boolean | null } | null;
 }
 
 export function FeaturedCourses() {
@@ -31,7 +31,7 @@ export function FeaturedCourses() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("courses")
-        .select(`id, title, description, thumbnail_url, price, is_practical, category, instructor:profiles!courses_instructor_id_fkey(full_name)`)
+        .select(`id, title, description, thumbnail_url, price, is_practical, category, instructor:profiles!courses_instructor_id_fkey(full_name, is_verified_expert)`)
         .eq("is_published", true)
         .order("created_at", { ascending: false })
         .limit(3);
@@ -115,6 +115,11 @@ export function FeaturedCourses() {
                     </div>
                     <p className="text-xs text-muted-foreground flex items-center gap-1">
                       <Users className="w-3 h-3" /> by {course.instructor?.full_name || "Instructor"}
+                      {course.instructor?.is_verified_expert && (
+                        <span className="inline-flex items-center gap-0.5 text-sprint" title="Verified expert">
+                          <BadgeCheck className="w-3.5 h-3.5" /> Verified
+                        </span>
+                      )}
                     </p>
                     <div className="flex items-center justify-between pt-2 border-t border-border">
                       <span className="text-lg font-bold text-foreground">

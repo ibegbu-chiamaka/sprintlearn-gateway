@@ -29,7 +29,8 @@ import {
   X,
   ChevronUp,
   ChevronDown,
-  Save
+  Save,
+  ShieldCheck
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -372,6 +373,18 @@ export default function CourseBuilderWizard() {
       );
   };
 
+  // Verification policy: publishing a paid course requires a verified
+  // instructor (admins bypass, matching the DB trigger). Paid drafts and
+  // free published courses don't need verification.
+  const isVerifiedInstructor = !!profile?.is_verified_expert || isAdmin;
+  const parsedPrice = price.trim() === "" ? 0 : Number(price);
+  const needsVerificationForPaidPublish =
+    Number.isFinite(parsedPrice) && parsedPrice > 0 && !isVerifiedInstructor;
+  const verificationMessage =
+    "Instructor verification is required before publishing a paid course. " +
+    "You can still Save Draft (including this paid course) or publish it free; " +
+    "request verification from the Verification tab of your instructor dashboard to publish paid courses and request payouts.";
+
   const saveCourseMutation = useMutation({
     mutationFn: async (mode: SaveMode) => {
       if (!profile?.id) throw new Error("Not authenticated");
@@ -390,6 +403,9 @@ export default function CourseBuilderWizard() {
 
       const publish =
         mode === "publish" ? true : mode === "draft" ? false : isPublished;
+      if (publish && needsVerificationForPaidPublish) {
+        throw new Error(verificationMessage);
+      }
       const toSave = normalizeForSave(mode);
 
       // 1. Course row (insert once, then update the same course).
@@ -818,6 +834,17 @@ export default function CourseBuilderWizard() {
   };
 
   const handleSave = (mode: SaveMode) => {
+    const willPublish =
+      mode === "publish" || (mode === "save" && isPublished);
+    if (willPublish && needsVerificationForPaidPublish) {
+      toast.error(verificationMessage, {
+        action: {
+          label: "Go to verification",
+          onClick: () => navigate("/dashboard/instructor?tab=verification"),
+        },
+      });
+      return;
+    }
     if (mode === "publish") {
       const validationError = validateCourse();
       if (validationError) {
@@ -922,6 +949,25 @@ export default function CourseBuilderWizard() {
 
       {/* Content */}
       <main className="max-w-5xl mx-auto px-6 py-8">
+        {needsVerificationForPaidPublish && (
+          <div className="mb-6 flex flex-col sm:flex-row sm:items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 p-4">
+            <ShieldCheck className="w-5 h-5 text-warning shrink-0" />
+            <p className="text-sm text-foreground flex-1">
+              <strong>Verification required to publish this paid course.</strong>{" "}
+              You can Save Draft and keep editing, or publish it free. To publish
+              paid courses (and request payouts), request verification first —
+              save your draft before leaving this page.
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              className="shrink-0"
+              onClick={() => navigate("/dashboard/instructor?tab=verification")}
+            >
+              Go to verification
+            </Button>
+          </div>
+        )}
         <AnimatePresence mode="wait">
           {/* Step 1: Course Details */}
           {currentStep === 1 && (

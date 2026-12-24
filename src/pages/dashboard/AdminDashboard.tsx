@@ -892,6 +892,11 @@ export default function AdminDashboard() {
               animate={{ opacity: 1 }}
             >
               <h2 className="text-xl font-bold text-foreground mb-4">Verification Queue</h2>
+              <p className="text-sm text-muted-foreground mb-4">
+                Approving an instructor unlocks publishing paid courses and
+                requesting payouts. Drafts and free courses don't require
+                verification.
+              </p>
               
               {verificationRequests && verificationRequests.length > 0 ? (
                 <div className="space-y-4">

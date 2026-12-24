@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
@@ -138,7 +138,19 @@ export default function InstructorDashboard() {
   const { user, profile, signOut } = useAuth();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = useState<TabId>("courses");
+  const [searchParams] = useSearchParams();
+  const tabParam = searchParams.get("tab");
+  const [activeTab, setActiveTab] = useState<TabId>(
+    TABS.some((t) => t.id === tabParam) ? (tabParam as TabId) : "courses"
+  );
+
+  // Keep the tab in sync when arriving via ?tab=... (e.g. from the course
+  // builder's verification prompt) while the dashboard is already mounted.
+  useEffect(() => {
+    if (tabParam && TABS.some((t) => t.id === tabParam)) {
+      setActiveTab(tabParam as TabId);
+    }
+  }, [tabParam]);
   const [selectedSubmission, setSelectedSubmission] = useState<Submission | null>(null);
   const [feedback, setFeedback] = useState("");
   const [deletingCourse, setDeletingCourse] = useState<Course | null>(null);
@@ -309,6 +321,11 @@ export default function InstructorDashboard() {
 
   const availableBalance = revenueData?.available ?? 0;
 
+  // Verification policy: required to publish paid courses and to request
+  // payouts. Drafts and free published courses don't need it.
+  const isVerified = !!profile?.is_verified_expert;
+
+
   // Publish/unpublish course
   const togglePublishMutation = useMutation({
     mutationFn: async ({ courseId, isPublished }: { courseId: string; isPublished: boolean }) => {
@@ -326,6 +343,26 @@ export default function InstructorDashboard() {
     onError: (error) =>
       toast.error(error instanceof Error ? error.message : "Could not update course"),
   });
+
+  const handleTogglePublish = (course: Course) => {
+    if (!course.is_published && (course.price ?? 0) > 0 && !isVerified) {
+      toast.error(
+        "Instructor verification is required before publishing a paid course. " +
+          "Free courses and drafts don't need verification.",
+        {
+          action: {
+            label: "Go to verification",
+            onClick: () => setActiveTab("verification"),
+          },
+        }
+      );
+      return;
+    }
+    togglePublishMutation.mutate({
+      courseId: course.id,
+      isPublished: !!course.is_published,
+    });
+  };
 
   // Delete course
   const deleteCourseMutation = useMutation({
@@ -367,6 +404,21 @@ export default function InstructorDashboard() {
   });
 
   const handleWithdrawalSubmit = () => {
+    if (!isVerified) {
+      toast.error(
+        "Instructor verification is required before requesting a payout.",
+        {
+          action: {
+            label: "Go to verification",
+            onClick: () => {
+              setWithdrawalOpen(false);
+              setActiveTab("verification");
+            },
+          },
+        }
+      );
+      return;
+    }
     const amount = Number(withdrawalAmount);
     if (!Number.isFinite(amount) || amount <= 0) {
       toast.error("Enter an amount greater than 0");
@@ -702,12 +754,7 @@ export default function InstructorDashboard() {
                           variant="ghost"
                           size="sm"
                           disabled={togglePublishMutation.isPending}
-                          onClick={() =>
-                            togglePublishMutation.mutate({
-                              courseId: course.id,
-                              isPublished: !!course.is_published,
-                            })
-                          }
+                          onClick={() => handleTogglePublish(course)}
                         >
                           {course.is_published ? "Unpublish" : "Publish"}
                         </Button>
@@ -889,13 +936,32 @@ export default function InstructorDashboard() {
                       </span>
                     </div>
                   </div>
-                  <Button
-                    variant="sprint"
-                    className="w-full mt-6"
-                    onClick={() => setWithdrawalOpen(true)}
-                  >
-                    Request Withdrawal
-                  </Button>
+                  {isVerified ? (
+                    <Button
+                      variant="sprint"
+                      className="w-full mt-6"
+                      onClick={() => setWithdrawalOpen(true)}
+                    >
+                      Request Withdrawal
+                    </Button>
+                  ) : (
+                    <div className="mt-6 space-y-3 rounded-lg border border-warning/40 bg-warning/10 p-4">
+                      <p className="text-sm text-foreground">
+                        <strong>Verification required for payouts.</strong>{" "}
+                        Request instructor verification before you can withdraw
+                        earnings. Your balance and withdrawal history stay
+                        visible here.
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setActiveTab("verification")}
+                      >
+                        <ShieldCheck className="w-4 h-4 mr-2" />
+                        Go to verification
+                      </Button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="bg-card border border-border rounded-xl p-6">
@@ -968,6 +1034,13 @@ export default function InstructorDashboard() {
           {activeTab === "verification" && (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-6">
               <h2 className="text-xl font-bold text-foreground mb-4">Expert Verification</h2>
+              <p className="text-sm text-muted-foreground max-w-2xl">
+                Verification is <strong>required to publish paid courses</strong> and
+                to <strong>request payouts</strong>. You don't need it for drafts
+                (including paid drafts) or for publishing free courses. Once
+                approved, a verified badge also shows next to your name on your
+                courses.
+              </p>
 
               <div className="bg-card border border-border rounded-xl p-6 max-w-2xl space-y-6">
                 <div className="flex flex-wrap items-center gap-3">
@@ -1028,6 +1101,21 @@ export default function InstructorDashboard() {
                     )}
                   </div>
                 )}
+
+                {!profile?.is_verified_expert &&
+                  verificationRequest?.status === "pending" && (
+                    <p className="text-sm text-muted-foreground">
+                      Your request is pending review. Paid publishing and payouts
+                      unlock once an admin approves it.
+                    </p>
+                  )}
+                {!profile?.is_verified_expert &&
+                  verificationRequest?.status === "rejected" && (
+                    <p className="text-sm text-destructive">
+                      Your last request was rejected. Update your documents link
+                      below and submit again to be reconsidered.
+                    </p>
+                  )}
 
                 <div className="space-y-2">
                   <Label htmlFor="documents-url">Verification documents URL</Label>

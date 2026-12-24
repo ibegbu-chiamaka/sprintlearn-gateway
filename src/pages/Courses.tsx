@@ -12,7 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "sonner";
 import { notifyCourseEnrollment } from "@/lib/notifications";
 import { handleThumbnailError } from "@/components/landing/FeaturedCourses";
-import { Search, BookOpen, Users, Filter, ArrowUpDown, Loader2, Zap } from "lucide-react";
+import { Search, BookOpen, Users, Filter, ArrowUpDown, Loader2, Zap, BadgeCheck } from "lucide-react";
 
 type SortOption = "popular" | "newest" | "price-low" | "price-high" | "title";
 type PriceFilter = "all" | "free" | "paid";
@@ -27,7 +27,7 @@ interface CourseWithMeta {
   created_at: string | null;
   category: string | null;
   instructor_id: string;
-  instructor: { full_name: string | null } | null;
+  instructor: { full_name: string | null; is_verified_expert: boolean | null } | null;
   /** Null when accurate counts are unavailable; the badge is hidden then. */
   enrollment_count: number | null;
 }
@@ -72,7 +72,7 @@ export default function Courses() {
     queryFn: async () => {
       const { data: coursesData, error } = await supabase
         .from("courses")
-        .select(`*, instructor:profiles!courses_instructor_id_fkey(full_name)`)
+        .select(`*, instructor:profiles!courses_instructor_id_fkey(full_name, is_verified_expert)`)
         .eq("is_published", true);
       if (error) throw error;
       const countMap = await fetchEnrollmentCounts();
@@ -258,7 +258,14 @@ export default function Courses() {
                         <Link to={`/courses/${course.id}`}><h3 className="font-semibold text-card-foreground line-clamp-1 group-hover:text-sprint transition-colors">{course.title}</h3></Link>
                         <p className="text-sm text-muted-foreground mt-1 line-clamp-2">{course.description || "No description available"}</p>
                       </div>
-                      <p className="text-xs text-muted-foreground">by {course.instructor?.full_name || "Instructor"}</p>
+                      <p className="text-xs text-muted-foreground flex items-center gap-1">
+                        by {course.instructor?.full_name || "Instructor"}
+                        {course.instructor?.is_verified_expert && (
+                          <span className="inline-flex items-center gap-0.5 text-sprint" title="Verified expert">
+                            <BadgeCheck className="w-3.5 h-3.5" /> Verified
+                          </span>
+                        )}
+                      </p>
                       <div className="flex items-center justify-between pt-2 border-t border-border">
                         <span className="text-lg font-bold text-foreground">{!isPaid ? <span className="text-success">Free</span> : `$${course.price}`}</span>
                         <div className="flex items-center gap-2">

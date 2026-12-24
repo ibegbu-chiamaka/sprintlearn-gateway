@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { notifyCourseEnrollment } from "@/lib/notifications";
 import { handleThumbnailError } from "@/components/landing/FeaturedCourses";
-import { ArrowLeft, BookOpen, Clock, HelpCircle, Loader2, PlayCircle, Wrench, Zap } from "lucide-react";
+import { ArrowLeft, BadgeCheck, BookOpen, Clock, HelpCircle, Loader2, PlayCircle, Wrench, Zap } from "lucide-react";
 
 interface SessionOutline { id: string; module_id: string; title: string; duration_minutes: number | null; order_index: number; }
 interface ModuleOutline {
@@ -19,7 +19,7 @@ interface CourseDetail {
   id: string; title: string; description: string | null; thumbnail_url: string | null;
   price: number | null; is_practical: boolean | null; is_published: boolean | null;
   category: string | null; instructor_id: string; created_at: string | null;
-  instructor: { full_name: string | null } | null;
+  instructor: { full_name: string | null; is_verified_expert: boolean | null } | null;
   modules: ModuleOutline[];
 }
 
@@ -37,7 +37,7 @@ export default function CourseDetails() {
       // instructor's own / admin-visible drafts.
       const { data: courseData, error: courseError } = await supabase
         .from("courses")
-        .select(`*, instructor:profiles!courses_instructor_id_fkey(full_name)`)
+        .select(`*, instructor:profiles!courses_instructor_id_fkey(full_name, is_verified_expert)`)
         .eq("id", courseId as string)
         .maybeSingle();
       if (courseError) throw courseError;
@@ -177,7 +177,14 @@ export default function CourseDetails() {
                       )}
                     </div>
                     <h1 className="text-3xl md:text-4xl font-bold text-foreground mb-3">{course.title}</h1>
-                    <p className="text-muted-foreground">by {course.instructor?.full_name || "Instructor"}</p>
+                    <p className="text-muted-foreground flex items-center gap-1.5">
+                      by {course.instructor?.full_name || "Instructor"}
+                      {course.instructor?.is_verified_expert && (
+                        <span className="inline-flex items-center gap-1 text-sprint text-sm font-medium" title="Verified expert">
+                          <BadgeCheck className="w-4 h-4" /> Verified expert
+                        </span>
+                      )}
+                    </p>
                   </div>
 
                   <img
