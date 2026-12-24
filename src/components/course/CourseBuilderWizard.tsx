@@ -9,19 +9,27 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { 
   ArrowLeft, 
   ArrowRight, 
   BookOpen,
-  Upload,
   Plus,
   Trash2,
-  GripVertical,
   Video,
   HelpCircle,
   Check,
   Loader2,
-  X
+  X,
+  ChevronUp,
+  ChevronDown,
+  Save
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -31,6 +39,27 @@ interface Module {
   description: string;
   sessions: Session[];
   quiz: QuizQuestion[];
+  passingScore: number;
+}
+
+export const COURSE_CATEGORIES = [
+  { value: "general", label: "General" },
+  { value: "programming", label: "Programming" },
+  { value: "design", label: "Design" },
+  { value: "business", label: "Business" },
+  { value: "marketing", label: "Marketing" },
+  { value: "data-science", label: "Data Science" },
+  { value: "language", label: "Language" },
+  { value: "other", label: "Other" },
+] as const;
+
+function isValidHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 interface Session {
@@ -60,7 +89,6 @@ export default function CourseBuilderWizard() {
   const queryClient = useQueryClient();
 
   const [currentStep, setCurrentStep] = useState(1);
-  const [saving, setSaving] = useState(false);
 
   // Step 1: Course details
   const [title, setTitle] = useState("");
@@ -68,6 +96,7 @@ export default function CourseBuilderWizard() {
   const [price, setPrice] = useState("");
   const [isPractical, setIsPractical] = useState(false);
   const [thumbnailUrl, setThumbnailUrl] = useState("");
+  const [category, setCategory] = useState<string>("general");
 
   // Step 2: Modules & Sessions
   const [modules, setModules] = useState<Module[]>([
@@ -76,117 +105,203 @@ export default function CourseBuilderWizard() {
       title: "Module 1",
       description: "",
       sessions: [{ id: crypto.randomUUID(), title: "Session 1", videoUrl: "", duration: 10 }],
-      quiz: []
+      quiz: [],
+      passingScore: 65
     }
   ]);
 
   // Currently selected module for quiz
   const [selectedModuleIndex, setSelectedModuleIndex] = useState(0);
 
-  // Create course mutation
+  // --- Validation -------------------------------------------------------
+  // Returns a human-readable problem for a step, or null when it is valid.
+  const validateStep = (step: number): string | null => {
+    if (step === 1) {
+      if (!title.trim()) return "Course title is required";
+      if (!description.trim()) return "Course description is required";
+      if (price.trim() !== "") {
+        const parsed = Number(price);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          return "Price must be 0 or more (leave blank or 0 for a free course)";
+        }
+      }
+      if (thumbnailUrl.trim() && !isValidHttpUrl(thumbnailUrl.trim())) {
+        return "Thumbnail URL must be a valid http(s) URL";
+      }
+      return null;
+    }
+    if (step === 2) {
+      for (const [i, module] of modules.entries()) {
+        if (!module.title.trim()) return `Module ${i + 1} needs a title`;
+        for (const [j, session] of module.sessions.entries()) {
+          if (!session.title.trim()) {
+            return `Session ${j + 1} in "${module.title}" needs a title`;
+          }
+          if (session.videoUrl.trim() && !isValidHttpUrl(session.videoUrl.trim())) {
+            return `Video URL for "${session.title}" must be a valid http(s) URL`;
+          }
+        }
+      }
+      return null;
+    }
+    if (step === 3) {
+      for (const module of modules) {
+        if (module.quiz.length === 0) continue;
+        if (
+          !Number.isFinite(module.passingScore) ||
+          module.passingScore < 1 ||
+          module.passingScore > 100
+        ) {
+          return `Passing score for "${module.title}" must be between 1 and 100`;
+        }
+        for (const [k, question] of module.quiz.entries()) {
+          if (!question.question.trim()) {
+            return `Quiz question ${k + 1} in "${module.title}" is empty`;
+          }
+          if (question.options.some((option) => !option.trim())) {
+            return `All options must be filled in for quiz question ${k + 1} in "${module.title}"`;
+          }
+          if (question.correctAnswer < 0 || question.correctAnswer >= question.options.length) {
+            return `Pick a correct answer for quiz question ${k + 1} in "${module.title}"`;
+          }
+        }
+      }
+      return null;
+    }
+    return null;
+  };
+
+  const validateCourse = (): string | null =>
+    validateStep(1) ?? validateStep(2) ?? validateStep(3);
+
+  // Create course mutation. `publish` decides is_published; on any failure
+  // after the course row exists we best-effort delete it (children cascade)
+  // so retrying never creates a duplicate half-built course.
   const createCourseMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (publish: boolean) => {
       if (!profile?.id) throw new Error("Not authenticated");
 
-      setSaving(true);
+      const validationError = validateCourse();
+      if (validationError) throw new Error(validationError);
 
-      // 1. Create course
-      const { data: courseData, error: courseError } = await supabase
-        .from("courses")
-        .insert({
-          title,
-          description,
-          price: parseFloat(price) || 0,
-          is_practical: isPractical,
-          thumbnail_url: thumbnailUrl || null,
-          instructor_id: profile.id,
-          is_published: false
-        })
-        .select()
-        .single();
+      let createdCourseId: string | null = null;
 
-      if (courseError) throw courseError;
-
-      // 2. Create modules
-      for (let i = 0; i < modules.length; i++) {
-        const module = modules[i];
-
-        const { data: moduleData, error: moduleError } = await supabase
-          .from("modules")
+      try {
+        // 1. Create course
+        const { data: courseData, error: courseError } = await supabase
+          .from("courses")
           .insert({
-            course_id: courseData.id,
-            title: module.title,
-            description: module.description || null,
-            order_index: i
+            title: title.trim(),
+            description: description.trim(),
+            price: price.trim() === "" ? 0 : Number(price),
+            category,
+            is_practical: isPractical,
+            thumbnail_url: thumbnailUrl.trim() || null,
+            instructor_id: profile.id,
+            is_published: publish
           })
           .select()
           .single();
 
-        if (moduleError) throw moduleError;
+        if (courseError) throw courseError;
+        createdCourseId = courseData.id;
 
-        // 3. Create sessions
-        for (let j = 0; j < module.sessions.length; j++) {
-          const session = module.sessions[j];
+        // 2. Create modules, sessions, quizzes, and questions
+        for (let i = 0; i < modules.length; i++) {
+          const module = modules[i];
 
-          const { error: sessionError } = await supabase
-            .from("sessions")
+          const { data: moduleData, error: moduleError } = await supabase
+            .from("modules")
             .insert({
-              module_id: moduleData.id,
-              title: session.title,
-              video_url: session.videoUrl || null,
-              duration_minutes: session.duration || null,
-              order_index: j
-            });
-
-          if (sessionError) throw sessionError;
-        }
-
-        // 4. Create quiz if exists
-        if (module.quiz.length > 0) {
-          const { data: quizData, error: quizError } = await supabase
-            .from("quizzes")
-            .insert({
-              module_id: moduleData.id,
-              title: `${module.title} Quiz`,
-              passing_score: 65
+              course_id: courseData.id,
+              title: module.title.trim(),
+              description: module.description.trim() || null,
+              order_index: i
             })
             .select()
             .single();
 
-          if (quizError) throw quizError;
+          if (moduleError) throw moduleError;
 
-          // 5. Create quiz questions
-          for (let k = 0; k < module.quiz.length; k++) {
-            const question = module.quiz[k];
+          for (let j = 0; j < module.sessions.length; j++) {
+            const session = module.sessions[j];
 
-            const { error: questionError } = await supabase
-              .from("quiz_questions")
+            const { error: sessionError } = await supabase
+              .from("sessions")
               .insert({
-                quiz_id: quizData.id,
-                question: question.question,
-                options: question.options,
-                correct_answer: question.correctAnswer,
-                order_index: k
+                module_id: moduleData.id,
+                title: session.title.trim(),
+                video_url: session.videoUrl.trim() || null,
+                duration_minutes: session.duration || null,
+                order_index: j
               });
 
-            if (questionError) throw questionError;
+            if (sessionError) throw sessionError;
+          }
+
+          if (module.quiz.length > 0) {
+            const { data: quizData, error: quizError } = await supabase
+              .from("quizzes")
+              .insert({
+                module_id: moduleData.id,
+                title: `${module.title.trim()} Quiz`,
+                passing_score: module.passingScore
+              })
+              .select()
+              .single();
+
+            if (quizError) throw quizError;
+
+            for (let k = 0; k < module.quiz.length; k++) {
+              const question = module.quiz[k];
+
+              const { error: questionError } = await supabase
+                .from("quiz_questions")
+                .insert({
+                  quiz_id: quizData.id,
+                  question: question.question.trim(),
+                  options: question.options.map((option) => option.trim()),
+                  correct_answer: question.correctAnswer,
+                  order_index: k
+                });
+
+              if (questionError) throw questionError;
+            }
           }
         }
-      }
 
-      return courseData;
+        return courseData;
+      } catch (error) {
+        if (createdCourseId) {
+          const { error: rollbackError } = await supabase
+            .from("courses")
+            .delete()
+            .eq("id", createdCourseId);
+          if (rollbackError) {
+            console.error("Failed to roll back partially-created course:", rollbackError);
+            throw new Error(
+              "Course creation failed partway and the incomplete draft could not be removed automatically. " +
+                "Check your instructor dashboard to edit or delete the draft before retrying, so you don't create a duplicate."
+            );
+          }
+        }
+        throw error;
+      }
     },
-    onSuccess: () => {
+    onSuccess: (_data, publish) => {
       queryClient.invalidateQueries({ queryKey: ["instructor-courses"] });
-      toast.success("Course created successfully!");
+      toast.success(
+        publish
+          ? "Course published — it's now visible to students"
+          : "Draft saved — publish it from your dashboard when you're ready"
+      );
       navigate("/dashboard/instructor");
     },
     onError: (error) => {
-      toast.error("Failed to create course");
       console.error(error);
-    },
-    onSettled: () => {
-      setSaving(false);
+      toast.error(
+        error instanceof Error ? error.message : "Failed to create course. Please try again."
+      );
     }
   });
 
@@ -199,7 +314,8 @@ export default function CourseBuilderWizard() {
         title: `Module ${modules.length + 1}`,
         description: "",
         sessions: [{ id: crypto.randomUUID(), title: "Session 1", videoUrl: "", duration: 10 }],
-        quiz: []
+        quiz: [],
+        passingScore: 65
       }
     ]);
   };
@@ -213,7 +329,7 @@ export default function CourseBuilderWizard() {
     }
   };
 
-  const updateModule = (index: number, field: keyof Module, value: string) => {
+  const updateModule = (index: number, field: keyof Module, value: string | number) => {
     const updated = [...modules];
     updated[index] = { ...updated[index], [field]: value };
     setModules(updated);
@@ -239,6 +355,29 @@ export default function CourseBuilderWizard() {
       );
       setModules(updated);
     }
+  };
+
+  const moveModule = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= modules.length) return;
+    const updated = [...modules];
+    [updated[index], updated[target]] = [updated[target], updated[index]];
+    setModules(updated);
+    // Keep the quiz-step selection pointing at the same module.
+    if (selectedModuleIndex === index) setSelectedModuleIndex(target);
+    else if (selectedModuleIndex === target) setSelectedModuleIndex(index);
+  };
+
+  const moveSession = (moduleIndex: number, sessionIndex: number, direction: -1 | 1) => {
+    const sessions = modules[moduleIndex].sessions;
+    const target = sessionIndex + direction;
+    if (target < 0 || target >= sessions.length) return;
+    const updated = modules.map((module, i) =>
+      i === moduleIndex ? { ...module, sessions: [...module.sessions] } : module
+    );
+    const list = updated[moduleIndex].sessions;
+    [list[sessionIndex], list[target]] = [list[target], list[sessionIndex]];
+    setModules(updated);
   };
 
   const updateSession = (
@@ -303,28 +442,14 @@ export default function CourseBuilderWizard() {
   };
 
   // Navigation
-  const canProceed = () => {
-    switch (currentStep) {
-      case 1:
-        return title.trim() !== "";
-      case 2:
-        return modules.every(m => 
-          m.title.trim() !== "" && 
-          m.sessions.every(s => s.title.trim() !== "")
-        );
-      case 3:
-        return true; // Quizzes are optional
-      case 4:
-        return true;
-      default:
-        return false;
-    }
-  };
-
   const handleNext = () => {
-    if (currentStep < 4 && canProceed()) {
-      setCurrentStep(prev => prev + 1);
+    if (currentStep >= 4) return;
+    const validationError = validateStep(currentStep);
+    if (validationError) {
+      toast.error(validationError);
+      return;
     }
+    setCurrentStep(prev => prev + 1);
   };
 
   const handleBack = () => {
@@ -333,8 +458,13 @@ export default function CourseBuilderWizard() {
     }
   };
 
-  const handlePublish = () => {
-    createCourseMutation.mutate();
+  const handleSave = (publish: boolean) => {
+    const validationError = validateCourse();
+    if (validationError) {
+      toast.error(validationError);
+      return;
+    }
+    createCourseMutation.mutate(publish);
   };
 
   return (
@@ -421,7 +551,7 @@ export default function CourseBuilderWizard() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="description">Description</Label>
+                  <Label htmlFor="description">Description *</Label>
                   <Textarea
                     id="description"
                     placeholder="What will students learn in this course?"
@@ -433,25 +563,44 @@ export default function CourseBuilderWizard() {
 
                 <div className="grid md:grid-cols-2 gap-6">
                   <div className="space-y-2">
+                    <Label htmlFor="category">Category</Label>
+                    <Select value={category} onValueChange={setCategory}>
+                      <SelectTrigger id="category">
+                        <SelectValue placeholder="Select a category" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {COURSE_CATEGORIES.map((cat) => (
+                          <SelectItem key={cat.value} value={cat.value}>
+                            {cat.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
                     <Label htmlFor="price">Price ($)</Label>
                     <Input
                       id="price"
                       type="number"
-                      placeholder="49.99"
+                      min="0"
+                      step="0.01"
+                      placeholder="49.99 (0 or blank = free)"
                       value={price}
                       onChange={(e) => setPrice(e.target.value)}
                     />
                   </div>
+                </div>
 
-                  <div className="space-y-2">
-                    <Label htmlFor="thumbnail">Thumbnail URL</Label>
-                    <Input
-                      id="thumbnail"
-                      placeholder="https://..."
-                      value={thumbnailUrl}
-                      onChange={(e) => setThumbnailUrl(e.target.value)}
-                    />
-                  </div>
+                <div className="space-y-2">
+                  <Label htmlFor="thumbnail">Thumbnail URL</Label>
+                  <Input
+                    id="thumbnail"
+                    type="url"
+                    placeholder="https://..."
+                    value={thumbnailUrl}
+                    onChange={(e) => setThumbnailUrl(e.target.value)}
+                  />
                 </div>
 
                 <div className="flex items-center justify-between p-4 bg-muted rounded-lg">
@@ -505,25 +654,78 @@ export default function CourseBuilderWizard() {
                           placeholder="Module title"
                         />
                       </div>
-                      {modules.length > 1 && (
+                      <div className="flex items-center gap-1">
                         <Button
                           variant="ghost"
                           size="icon"
-                          onClick={() => removeModule(moduleIndex)}
-                          className="text-destructive hover:text-destructive"
+                          onClick={() => moveModule(moduleIndex, -1)}
+                          disabled={moduleIndex === 0}
+                          aria-label={`Move ${module.title} up`}
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <ChevronUp className="w-4 h-4" />
                         </Button>
-                      )}
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => moveModule(moduleIndex, 1)}
+                          disabled={moduleIndex === modules.length - 1}
+                          aria-label={`Move ${module.title} down`}
+                        >
+                          <ChevronDown className="w-4 h-4" />
+                        </Button>
+                        {modules.length > 1 && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => removeModule(moduleIndex)}
+                            className="text-destructive hover:text-destructive"
+                            aria-label={`Remove ${module.title}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="pl-11 mb-4">
+                      <Label htmlFor={`module-description-${module.id}`} className="sr-only">
+                        Module description
+                      </Label>
+                      <Textarea
+                        id={`module-description-${module.id}`}
+                        value={module.description}
+                        onChange={(e) => updateModule(moduleIndex, "description", e.target.value)}
+                        placeholder="Module description (optional) — what will students learn here?"
+                        rows={2}
+                      />
                     </div>
 
                     <div className="pl-11 space-y-3">
                       {module.sessions.map((session, sessionIndex) => (
                         <div
                           key={session.id}
-                          className="flex items-center gap-3 p-3 bg-muted rounded-lg"
+                          className="flex flex-wrap items-center gap-3 p-3 bg-muted rounded-lg"
                         >
-                          <GripVertical className="w-4 h-4 text-muted-foreground" />
+                          <div className="flex flex-col">
+                            <button
+                              type="button"
+                              onClick={() => moveSession(moduleIndex, sessionIndex, -1)}
+                              disabled={sessionIndex === 0}
+                              aria-label={`Move ${session.title} up`}
+                              className="text-muted-foreground hover:text-foreground disabled:opacity-30"
+                            >
+                              <ChevronUp className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => moveSession(moduleIndex, sessionIndex, 1)}
+                              disabled={sessionIndex === module.sessions.length - 1}
+                              aria-label={`Move ${session.title} down`}
+                              className="text-muted-foreground hover:text-foreground disabled:opacity-30"
+                            >
+                              <ChevronDown className="w-4 h-4" />
+                            </button>
+                          </div>
                           <Video className="w-4 h-4 text-muted-foreground" />
                           <Input
                             value={session.title}
@@ -532,7 +734,7 @@ export default function CourseBuilderWizard() {
                             className="flex-1"
                           />
                           <Input
-                            type="text"
+                            type="url"
                             value={session.videoUrl}
                             onChange={(e) => updateSession(moduleIndex, sessionIndex, "videoUrl", e.target.value)}
                             placeholder="Video URL"
@@ -591,7 +793,8 @@ export default function CourseBuilderWizard() {
               <div>
                 <h2 className="text-2xl font-bold text-foreground mb-2">Module Quizzes</h2>
                 <p className="text-muted-foreground">
-                  Add quiz questions to test student understanding (65% pass required)
+                  Add quiz questions to test student understanding. Quizzes are
+                  optional, but every question needs all options filled in.
                 </p>
               </div>
 
@@ -612,6 +815,29 @@ export default function CourseBuilderWizard() {
                     )}
                   </Button>
                 ))}
+              </div>
+
+              {/* Passing score for the selected module's quiz */}
+              <div className="flex items-center gap-3">
+                <Label htmlFor="passingScore">Passing score (%)</Label>
+                <Input
+                  id="passingScore"
+                  type="number"
+                  min="1"
+                  max="100"
+                  className="w-24"
+                  value={modules[selectedModuleIndex].passingScore}
+                  onChange={(e) =>
+                    updateModule(
+                      selectedModuleIndex,
+                      "passingScore",
+                      e.target.value === "" ? 0 : Number(e.target.value)
+                    )
+                  }
+                />
+                <span className="text-sm text-muted-foreground">
+                  for {modules[selectedModuleIndex].title}
+                </span>
               </div>
 
               {/* Quiz questions for selected module */}
@@ -708,8 +934,16 @@ export default function CourseBuilderWizard() {
                       <dd className="font-medium text-card-foreground">{title}</dd>
                     </div>
                     <div className="flex justify-between">
+                      <dt className="text-muted-foreground">Category</dt>
+                      <dd className="font-medium text-card-foreground">
+                        {COURSE_CATEGORIES.find((cat) => cat.value === category)?.label ?? category}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between">
                       <dt className="text-muted-foreground">Price</dt>
-                      <dd className="font-medium text-sprint">${price || "Free"}</dd>
+                      <dd className="font-medium text-sprint">
+                        {price.trim() === "" || Number(price) === 0 ? "Free" : `$${Number(price).toFixed(2)}`}
+                      </dd>
                     </div>
                     <div className="flex justify-between">
                       <dt className="text-muted-foreground">Type</dt>
@@ -735,7 +969,9 @@ export default function CourseBuilderWizard() {
                         <div className="flex items-center gap-4 text-sm text-muted-foreground">
                           <span>{module.sessions.length} sessions</span>
                           {module.quiz.length > 0 && (
-                            <span className="text-warning">{module.quiz.length} quiz questions</span>
+                            <span className="text-warning">
+                              {module.quiz.length} quiz questions ({module.passingScore}% to pass)
+                            </span>
                           )}
                         </div>
                       </div>
@@ -745,7 +981,10 @@ export default function CourseBuilderWizard() {
 
                 <div className="bg-warning/10 border border-warning/20 rounded-xl p-4">
                   <p className="text-sm text-warning-foreground">
-                    <strong>Note:</strong> Your course will be saved as a draft. You can publish it later from your dashboard.
+                    <strong>Save Draft</strong> keeps the course unpublished and
+                    visible only to you. <strong>Publish Course</strong> makes it
+                    visible to students right away. Either way you can change
+                    its visibility later from your dashboard.
                   </p>
                 </div>
               </div>
@@ -765,32 +1004,49 @@ export default function CourseBuilderWizard() {
           </Button>
 
           {currentStep < 4 ? (
-            <Button
-              variant="sprint"
-              onClick={handleNext}
-              disabled={!canProceed()}
-            >
+            <Button variant="sprint" onClick={handleNext}>
               Next
               <ArrowRight className="w-4 h-4 ml-2" />
             </Button>
           ) : (
-            <Button
-              variant="sprint"
-              onClick={handlePublish}
-              disabled={saving}
-            >
-              {saving ? (
-                <>
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  Creating...
-                </>
-              ) : (
-                <>
-                  <Check className="w-4 h-4 mr-2" />
-                  Create Course
-                </>
-              )}
-            </Button>
+            <div className="flex gap-3">
+              <Button
+                variant="outline"
+                onClick={() => handleSave(false)}
+                disabled={createCourseMutation.isPending}
+              >
+                {createCourseMutation.isPending &&
+                createCourseMutation.variables === false ? (
+                  <>
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                    Saving draft...
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-4 h-4 mr-2" />
+                    Save Draft
+                  </>
+                )}
+              </Button>
+              <Button
+                variant="sprint"
+                onClick={() => handleSave(true)}
+                disabled={createCourseMutation.isPending}
+              >
+                {createCourseMutation.isPending &&
+                createCourseMutation.variables === true ? (
+                  <>
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                    Publishing...
+                  </>
+                ) : (
+                  <>
+                    <Check className="w-4 h-4 mr-2" />
+                    Publish Course
+                  </>
+                )}
+              </Button>
+            </div>
           )}
         </div>
       </main>

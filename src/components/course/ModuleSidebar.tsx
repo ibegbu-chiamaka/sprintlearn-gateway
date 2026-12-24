@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Link } from "react-router-dom";
 import { Progress } from "@/components/ui/progress";
@@ -6,10 +6,8 @@ import {
   Play, 
   Lock, 
   CheckCircle, 
-  ChevronRight, 
-  ChevronDown,
+  ChevronRight,
   Zap,
-  BookOpen,
   HelpCircle
 } from "lucide-react";
 
@@ -62,6 +60,7 @@ interface ModuleSidebarProps {
   userProgress: UserProgress[];
   quizAttempts: QuizAttempt[];
   onSessionSelect: (session: Session, module: Module) => void;
+  onQuizSelect?: (module: Module) => void;
   isSessionAccessible: (session: Session, module: Module) => boolean;
   isModuleAccessible: (module: Module) => boolean;
   isSessionCompleted: (sessionId: string) => boolean;
@@ -72,17 +71,30 @@ export default function ModuleSidebar({
   course,
   currentSession,
   currentModule,
-  userProgress,
   quizAttempts,
   onSessionSelect,
+  onQuizSelect,
   isSessionAccessible,
   isModuleAccessible,
   isSessionCompleted,
   progress
 }: ModuleSidebarProps) {
-  const [expandedModules, setExpandedModules] = useState<Set<string>>(
-    new Set([currentModule?.id || course.modules[0]?.id])
-  );
+  const [expandedModules, setExpandedModules] = useState<Set<string>>(() => {
+    const initialId = currentModule?.id ?? course.modules[0]?.id;
+    return new Set(initialId ? [initialId] : []);
+  });
+
+  // Keep the current module expanded when navigation moves to a new module
+  // (e.g. resuming, advancing after a quiz, or selecting from elsewhere).
+  useEffect(() => {
+    if (!currentModule?.id) return;
+    setExpandedModules((prev) => {
+      if (prev.has(currentModule.id)) return prev;
+      const next = new Set(prev);
+      next.add(currentModule.id);
+      return next;
+    });
+  }, [currentModule?.id]);
 
   const toggleModule = (moduleId: string) => {
     const newExpanded = new Set(expandedModules);
@@ -106,7 +118,7 @@ export default function ModuleSidebar({
   };
 
   return (
-    <aside className="w-80 bg-sidebar border-r border-sidebar-border flex flex-col h-screen sticky top-0">
+    <aside className="w-80 max-w-[85vw] bg-sidebar border-r border-sidebar-border flex flex-col h-screen sticky top-0">
       {/* Logo */}
       <div className="p-4 border-b border-sidebar-border">
         <Link to="/" className="flex items-center gap-2">
@@ -123,18 +135,30 @@ export default function ModuleSidebar({
       <div className="p-4 border-b border-sidebar-border">
         <div className="flex items-center justify-between mb-2">
           <span className="text-sm text-sidebar-foreground">Course Progress</span>
-          <span className="text-sm font-medium text-sprint">{progress}%</span>
+          <span className="text-sm font-medium text-sprint">{Math.min(100, Math.max(0, progress))}%</span>
         </div>
-        <Progress value={progress} className="h-2" />
+        <Progress value={Math.min(100, Math.max(0, progress))} className="h-2" />
       </div>
 
       {/* Modules List */}
       <nav className="flex-1 overflow-y-auto p-4 space-y-2">
+        {course.modules.length === 0 && (
+          <p className="px-3 py-6 text-sm text-center text-sidebar-foreground/60">
+            No modules have been added to this course yet.
+          </p>
+        )}
         {course.modules.map((module, moduleIndex) => {
           const isExpanded = expandedModules.has(module.id);
           const isAccessible = isModuleAccessible(module);
           const moduleProgress = getModuleProgress(module);
           const isComplete = moduleProgress === 100;
+          const quiz = module.quiz;
+          const quizPassed = quiz ? isQuizPassed(quiz.id) : false;
+          const quizEligible =
+            !!quiz &&
+            isAccessible &&
+            (module.sessions.every((sess) => isSessionCompleted(sess.id)) ||
+              quizPassed);
 
           return (
             <div key={module.id} className="space-y-1">
@@ -198,6 +222,11 @@ export default function ModuleSidebar({
                     className="overflow-hidden"
                   >
                     <div className="pl-4 space-y-1">
+                      {module.sessions.length === 0 && (
+                        <p className="px-3 py-2 text-sm text-sidebar-foreground/60">
+                          No sessions in this module yet.
+                        </p>
+                      )}
                       {module.sessions.map((session) => {
                         const isActive = currentSession?.id === session.id;
                         const isCompleted = isSessionCompleted(session.id);
@@ -251,35 +280,57 @@ export default function ModuleSidebar({
                         );
                       })}
 
-                      {/* Quiz indicator */}
-                      {module.quiz && (
-                        <div className={`flex items-center gap-3 px-3 py-2 rounded-lg ${
-                          isQuizPassed(module.quiz.id)
-                            ? "bg-success/10"
-                            : "bg-sidebar-accent/30"
-                        }`}>
-                          <div className={`w-6 h-6 rounded-full flex items-center justify-center ${
-                            isQuizPassed(module.quiz.id)
+                      {/* Quiz row — reopenable once sessions are done or it was passed */}
+                      {quiz && (
+                        <button
+                          type="button"
+                          onClick={() => quizEligible && onQuizSelect?.(module)}
+                          disabled={!quizEligible}
+                          title={
+                            quizEligible
+                              ? quizPassed
+                                ? "Retake the module quiz"
+                                : "Take the module quiz"
+                              : "Complete all sessions in this module to unlock the quiz"
+                          }
+                          className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-left transition-colors ${
+                            quizPassed ? "bg-success/10" : "bg-sidebar-accent/30"
+                          } ${
+                            quizEligible
+                              ? "hover:bg-sidebar-accent cursor-pointer"
+                              : "opacity-60 cursor-not-allowed"
+                          }`}
+                        >
+                          <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
+                            quizPassed
                               ? "bg-success text-success-foreground"
-                              : "bg-warning text-warning-foreground"
+                              : quizEligible
+                              ? "bg-warning text-warning-foreground"
+                              : "bg-sidebar-border text-sidebar-foreground/50"
                           }`}>
-                            {isQuizPassed(module.quiz.id) ? (
+                            {quizPassed ? (
                               <CheckCircle className="w-3 h-3" />
-                            ) : (
+                            ) : quizEligible ? (
                               <HelpCircle className="w-3 h-3" />
+                            ) : (
+                              <Lock className="w-3 h-3" />
                             )}
                           </div>
-                          <span className={`text-sm ${
-                            isQuizPassed(module.quiz.id)
-                              ? "text-success"
-                              : "text-sidebar-foreground"
+                          <span className={`text-sm flex-1 ${
+                            quizPassed ? "text-success" : "text-sidebar-foreground"
                           }`}>
                             Module Quiz
                           </span>
-                          {isQuizPassed(module.quiz.id) && (
-                            <span className="text-xs text-success ml-auto">Passed</span>
-                          )}
-                        </div>
+                          <span className={`text-xs ml-auto ${
+                            quizPassed ? "text-success" : "text-sidebar-foreground/60"
+                          }`}>
+                            {quizPassed
+                              ? "Passed · Retake"
+                              : quizEligible
+                              ? "Start"
+                              : "Locked"}
+                          </span>
+                        </button>
                       )}
                     </div>
                   </motion.div>

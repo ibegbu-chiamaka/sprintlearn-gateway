@@ -1,6 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 
-type NotificationType = 
+export type NotificationType =
   | "verification_approved"
   | "verification_rejected"
   | "course_enrollment"
@@ -14,12 +14,27 @@ interface SendNotificationParams {
   data?: Record<string, unknown>;
 }
 
+export interface SendNotificationResult {
+  success: boolean;
+  error?: string;
+}
+
+/**
+ * Send a notification email via the send-notification-email edge function.
+ * Never throws: failures are returned as `{ success: false, error }` so
+ * callers can fire-and-forget without risking an unhandled rejection
+ * breaking the action that triggered the email.
+ */
 export async function sendNotificationEmail({
   type,
   recipientEmail,
   recipientName,
   data,
-}: SendNotificationParams): Promise<{ success: boolean; error?: string }> {
+}: SendNotificationParams): Promise<SendNotificationResult> {
+  if (!type || !recipientEmail) {
+    return { success: false, error: "Missing notification type or recipient email" };
+  }
+
   try {
     const { data: response, error } = await supabase.functions.invoke(
       "send-notification-email",
@@ -31,6 +46,13 @@ export async function sendNotificationEmail({
     if (error) {
       console.error("Failed to send notification email:", error);
       return { success: false, error: error.message };
+    }
+
+    if (response && response.success === false) {
+      const message =
+        typeof response.error === "string" ? response.error : "Email service rejected the request";
+      console.error("Failed to send notification email:", message);
+      return { success: false, error: message };
     }
 
     return { success: true };

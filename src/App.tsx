@@ -7,6 +7,8 @@ import { AuthProvider } from "@/hooks/useAuth";
 import Index from "./pages/Index";
 import Auth from "./pages/Auth";
 import Courses from "./pages/Courses";
+import CourseDetails from "./pages/CourseDetails";
+import InfoPage, { type InfoSlug } from "./pages/InfoPages";
 import Settings from "./pages/Settings";
 import StudentDashboard from "./pages/dashboard/StudentDashboard";
 import InstructorDashboard from "./pages/dashboard/InstructorDashboard";
@@ -28,7 +30,28 @@ const App = () => (
           <Routes>
             <Route path="/" element={<Index />} />
             <Route path="/auth" element={<Auth />} />
+            {/* Password reset links land on Auth, which handles the recovery flow */}
+            <Route path="/auth/reset-password" element={<Auth />} />
+            <Route path="/reset-password" element={<Auth />} />
             <Route path="/courses" element={<Courses />} />
+            <Route path="/courses/:courseId" element={<CourseDetails />} />
+            {(
+              [
+                "pricing",
+                "enterprise",
+                "about",
+                "careers",
+                "blog",
+                "press",
+                "help",
+                "contact",
+                "privacy",
+                "terms",
+                "cookies",
+              ] as InfoSlug[]
+            ).map((slug) => (
+              <Route key={slug} path={`/${slug}`} element={<InfoPage slug={slug} />} />
+            ))}
             <Route 
               path="/settings" 
               element={

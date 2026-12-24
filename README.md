@@ -1,73 +1,103 @@
-# Welcome to your Lovable project
+# SkillSprint
 
-## Project info
+SkillSprint is a learning platform for students and instructors. Students browse and enroll in
+expert-led video and practical courses, work through modules and quizzes, submit practical
+assignments, and track their progress. Instructors build and publish courses (free or paid) from
+their own dashboard, and admins oversee the platform.
 
-**URL**: https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID
+## Tech stack
 
-## How can I edit this code?
+- [Vite](https://vitejs.dev/) + [React](https://react.dev/) + [TypeScript](https://www.typescriptlang.org/)
+- [Tailwind CSS](https://tailwindcss.com/) with [shadcn-ui](https://ui.shadcn.com/) components
+- [Supabase](https://supabase.com/) for authentication, Postgres database (with row-level
+  security), and Edge Functions
+- [TanStack Query](https://tanstack.com/query) for data fetching, React Router for routing
 
-There are several ways of editing your application.
+## Getting started
 
-**Use Lovable**
-
-Simply visit the [Lovable Project](https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID) and start prompting.
-
-Changes made via Lovable will be committed automatically to this repo.
-
-**Use your preferred IDE**
-
-If you want to work locally using your own IDE, you can clone this repo and push changes. Pushed changes will also be reflected in Lovable.
-
-The only requirement is having Node.js & npm installed - [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating)
-
-Follow these steps:
+Prerequisites: Node.js and npm, plus a Supabase project.
 
 ```sh
-# Step 1: Clone the repository using the project's Git URL.
-git clone <YOUR_GIT_URL>
+# 1. Install dependencies
+npm install
 
-# Step 2: Navigate to the project directory.
-cd <YOUR_PROJECT_NAME>
+# 2. Configure environment variables (see below)
+cp .env.example .env
 
-# Step 3: Install the necessary dependencies.
-npm i
-
-# Step 4: Start the development server with auto-reloading and an instant preview.
+# 3. Start the development server
 npm run dev
 ```
 
-**Edit a file directly in GitHub**
+The app runs at the URL Vite prints (by default http://localhost:5173).
 
-- Navigate to the desired file(s).
-- Click the "Edit" button (pencil icon) at the top right of the file view.
-- Make your changes and commit the changes.
+## Environment variables
 
-**Use GitHub Codespaces**
+Copy `.env.example` to `.env` and fill in your Supabase project's values
+(Supabase dashboard → Project Settings → API):
 
-- Navigate to the main page of your repository.
-- Click on the "Code" button (green button) near the top right.
-- Select the "Codespaces" tab.
-- Click on "New codespace" to launch a new Codespace environment.
-- Edit files directly within the Codespace and commit and push your changes once you're done.
+| Variable                        | Description                                  |
+| ------------------------------- | -------------------------------------------- |
+| `VITE_SUPABASE_PROJECT_ID`      | Your Supabase project reference ID           |
+| `VITE_SUPABASE_URL`             | Your Supabase project URL                    |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | The publishable (anon) API key               |
 
-## What technologies are used for this project?
+Only the publishable key belongs in the frontend. Never put a service-role key in `.env` or any
+`VITE_` variable — everything prefixed with `VITE_` is shipped to the browser. `.env` is
+git-ignored; `.env.example` (names only) is committed.
 
-This project is built with:
+## Database
 
-- Vite
-- TypeScript
-- React
-- shadcn-ui
-- Tailwind CSS
+Schema changes live in `supabase/migrations/` as timestamped SQL files, and Edge Functions live in
+`supabase/functions/`. Apply migrations to your Supabase project with the
+[Supabase CLI](https://supabase.com/docs/guides/cli):
 
-## How can I deploy this project?
+```sh
+supabase link --project-ref <your-project-id>
+supabase db push
+supabase functions deploy
+```
 
-Simply open [Lovable](https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID) and click on Share -> Publish.
+Row-level security policies in the migrations control who can read and write what — for example,
+published courses are public, while enrollments and progress are private to each user.
 
-## Can I connect a custom domain to my Lovable project?
+## Scripts
 
-Yes, you can!
+| Script              | What it does                                  |
+| ------------------- | --------------------------------------------- |
+| `npm run dev`       | Start the Vite dev server with hot reload     |
+| `npm run build`     | Production build into `dist/`                 |
+| `npm run build:dev` | Build in development mode                     |
+| `npm run preview`   | Preview the production build locally          |
+| `npm run lint`      | Run ESLint                                    |
+| `npm test`          | Run the Vitest test suite once                |
+| `npm run test:watch`| Run tests in watch mode                       |
 
-To connect a domain, navigate to Project > Settings > Domains and click Connect Domain.
+## Project structure
 
-Read more here: [Setting up a custom domain](https://docs.lovable.dev/features/custom-domain#custom-domain)
+```
+src/
+  components/   UI components (landing, course player/builder, shadcn-ui primitives)
+  hooks/        React hooks, including auth state
+  integrations/ Supabase client and generated database types
+  lib/          Helpers (notifications, utilities)
+  pages/        Route pages: landing, auth, courses, course details, info pages, dashboards
+supabase/
+  migrations/   Database schema and RLS policies
+  functions/    Edge Functions (e.g. notification email)
+```
+
+## Payments (deferred)
+
+Payment/checkout is intentionally a later phase. Until it lands:
+
+- Free courses can be enrolled in immediately.
+- Paid courses show their price and curriculum, but enrollment is blocked with a
+  "checkout coming soon" notice — nobody is enrolled in a paid course for free, and no charge is
+  taken.
+- Instructor payouts likewise arrive with the payment phase.
+
+## Deployment
+
+Build with `npm run build` and deploy the static `dist/` output to any static host. Set the three
+`VITE_SUPABASE_*` variables in your host's environment settings, and configure the host to serve
+`index.html` for unknown paths (SPA fallback) so client-side routes like `/courses/<id>` work.

@@ -8,6 +8,23 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -32,6 +49,9 @@ import {
   TrendingUp,
   BarChart3,
   Clock,
+  Trash2,
+  Globe,
+  EyeOff,
 } from "lucide-react";
 import { toast } from "sonner";
 import AnalyticsCharts from "@/components/admin/AnalyticsCharts";
@@ -63,6 +83,8 @@ interface Profile {
   full_name: string | null;
   role: "student" | "instructor";
   is_verified_expert: boolean | null;
+  avatar_url: string | null;
+  bio: string | null;
   created_at: string;
 }
 
@@ -99,7 +121,8 @@ export default function AdminDashboard() {
   const [activeTab, setActiveTab] = useState("overview");
   const [searchQuery, setSearchQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState<"all" | "student" | "instructor">("all");
-  const [selectedRequest, setSelectedRequest] = useState<VerificationRequest | null>(null);
+  const [selectedUser, setSelectedUser] = useState<Profile | null>(null);
+  const [courseToDelete, setCourseToDelete] = useState<Course | null>(null);
 
   // Fetch platform stats
   const { data: stats } = useQuery({
@@ -246,10 +269,20 @@ export default function AdminDashboard() {
 
   // Reject verification mutation
   const rejectVerificationMutation = useMutation({
-    mutationFn: async ({ requestId, email, name }: { requestId: string; email: string; name?: string }) => {
+    mutationFn: async ({
+      requestId,
+      instructorId,
+      email,
+      name,
+    }: {
+      requestId: string;
+      instructorId: string;
+      email: string;
+      name?: string;
+    }) => {
       const { error } = await supabase
         .from("verification_requests")
-        .update({ 
+        .update({
           status: "rejected",
           reviewed_at: new Date().toISOString()
         })
@@ -257,12 +290,25 @@ export default function AdminDashboard() {
 
       if (error) throw error;
 
+      // A rejected (or revoked) verification must not leave the verified
+      // badge behind on the profile.
+      const { error: profileError } = await supabase
+        .from("profiles")
+        .update({ is_verified_expert: false })
+        .eq("id", instructorId);
+
+      if (profileError) throw profileError;
+
       // Send email notification
       notifyVerificationRejected(email, name);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["verification-requests"] });
+      queryClient.invalidateQueries({ queryKey: ["all-users"] });
       toast.success("Verification request rejected");
+    },
+    onError: () => {
+      toast.error("Failed to reject verification request");
     }
   });
 
@@ -298,9 +344,59 @@ export default function AdminDashboard() {
         notifyWithdrawalRejected(email, name, amount);
       }
     },
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ["withdrawal-requests"] });
-      toast.success("Withdrawal request processed");
+      // Status only: approving here does not move money. Payouts are
+      // handled outside this dashboard until the payment phase ships.
+      toast.success(
+        variables.status === "approved"
+          ? "Withdrawal request approved. Payout is handled outside this dashboard (payment phase)."
+          : "Withdrawal request rejected"
+      );
+    },
+    onError: () => {
+      toast.error("Failed to update withdrawal request");
+    }
+  });
+
+  // Course moderation: publish/unpublish toggle
+  const toggleCoursePublishMutation = useMutation({
+    mutationFn: async (course: Course) => {
+      const { error } = await supabase
+        .from("courses")
+        .update({ is_published: !course.is_published })
+        .eq("id", course.id);
+      if (error) throw error;
+      return course;
+    },
+    onSuccess: (course) => {
+      queryClient.invalidateQueries({ queryKey: ["all-courses"] });
+      toast.success(
+        course.is_published
+          ? `"${course.title}" unpublished`
+          : `"${course.title}" published`
+      );
+    },
+    onError: () => {
+      toast.error("Failed to update course visibility");
+    }
+  });
+
+  // Course moderation: delete (confirmed via dialog below)
+  const deleteCourseMutation = useMutation({
+    mutationFn: async (course: Course) => {
+      const { error } = await supabase.from("courses").delete().eq("id", course.id);
+      if (error) throw error;
+      return course;
+    },
+    onSuccess: (course) => {
+      queryClient.invalidateQueries({ queryKey: ["all-courses"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
+      setCourseToDelete(null);
+      toast.success(`"${course.title}" deleted`);
+    },
+    onError: () => {
+      toast.error("Failed to delete course");
     }
   });
 
@@ -312,6 +408,15 @@ export default function AdminDashboard() {
     u.full_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
     u.email.toLowerCase().includes(searchQuery.toLowerCase())
   );
+
+  const mobileTabs = [
+    { id: "overview", label: "Overview", icon: LayoutDashboard, badge: 0 },
+    { id: "verification", label: "Verification", icon: BadgeCheck, badge: pendingVerifications.length },
+    { id: "users", label: "Users", icon: Users, badge: 0 },
+    { id: "courses", label: "Courses", icon: BookOpen, badge: 0 },
+    { id: "withdrawals", label: "Withdrawals", icon: DollarSign, badge: pendingWithdrawals.length },
+    { id: "analytics", label: "Analytics", icon: BarChart3, badge: 0 },
+  ];
 
   const formatDate = (dateString: string) => {
     return new Date(dateString).toLocaleDateString("en-US", {
@@ -457,6 +562,36 @@ export default function AdminDashboard() {
           </div>
         </header>
 
+        {/* Mobile navigation (sidebar is hidden below lg) */}
+        <nav className="lg:hidden flex items-center gap-2 overflow-x-auto px-4 py-3 border-b border-border">
+          {mobileTabs.map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm whitespace-nowrap transition-colors ${
+                activeTab === tab.id
+                  ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                  : "text-muted-foreground hover:bg-muted"
+              }`}
+            >
+              <tab.icon className="w-4 h-4" />
+              {tab.label}
+              {tab.badge > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-sprint text-sprint-foreground text-xs">
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          ))}
+          <button
+            onClick={signOut}
+            className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm whitespace-nowrap text-muted-foreground hover:bg-muted"
+          >
+            <LogOut className="w-4 h-4" />
+            Sign Out
+          </button>
+        </nav>
+
         <div className="p-6">
           {/* Overview Tab */}
           {activeTab === "overview" && (
@@ -582,7 +717,7 @@ export default function AdminDashboard() {
                             variant="sprint"
                             onClick={() => setActiveTab("withdrawals")}
                           >
-                            Process
+                            Review
                           </Button>
                         </div>
                       ))}
@@ -695,9 +830,8 @@ export default function AdminDashboard() {
                           </div>
                         </div>
                         
-                        {request.status === "pending" && (
-                          <div className="flex items-center gap-2">
-                            {request.documents_url && (
+                        <div className="flex items-center gap-2 flex-wrap justify-end">
+                            {request.documents_url ? (
                               <a
                                 href={request.documents_url}
                                 target="_blank"
@@ -708,7 +842,13 @@ export default function AdminDashboard() {
                                   Documents
                                 </Button>
                               </a>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">
+                                No documents provided
+                              </span>
                             )}
+                            {request.status === "pending" && (
+                              <>
                             <Button
                               variant="sprint"
                               size="sm"
@@ -723,6 +863,7 @@ export default function AdminDashboard() {
                               size="sm"
                               onClick={() => rejectVerificationMutation.mutate({
                                 requestId: request.id,
+                                instructorId: request.instructor_id,
                                 email: request.instructor?.email,
                                 name: request.instructor?.full_name || undefined
                               })}
@@ -731,8 +872,9 @@ export default function AdminDashboard() {
                               <XCircle className="w-4 h-4 mr-1" />
                               Reject
                             </Button>
-                          </div>
-                        )}
+                              </>
+                            )}
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -826,7 +968,12 @@ export default function AdminDashboard() {
                             )}
                           </td>
                           <td className="px-4 py-3 text-right">
-                            <Button variant="ghost" size="icon">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`View details for ${u.full_name || u.email}`}
+                              onClick={() => setSelectedUser(u)}
+                            >
                               <Eye className="w-4 h-4" />
                             </Button>
                           </td>
@@ -848,7 +995,7 @@ export default function AdminDashboard() {
               <h2 className="text-xl font-bold text-foreground mb-4">All Courses</h2>
               
               {allCourses && allCourses.length > 0 ? (
-                <div className="bg-card border border-border rounded-xl overflow-hidden">
+                <div className="bg-card border border-border rounded-xl overflow-x-auto">
                   <table className="w-full">
                     <thead>
                       <tr className="border-b border-border bg-muted/50">
@@ -858,6 +1005,7 @@ export default function AdminDashboard() {
                         <th className="text-left px-4 py-3 text-sm font-medium text-muted-foreground">Students</th>
                         <th className="text-left px-4 py-3 text-sm font-medium text-muted-foreground">Status</th>
                         <th className="text-left px-4 py-3 text-sm font-medium text-muted-foreground">Created</th>
+                        <th className="text-right px-4 py-3 text-sm font-medium text-muted-foreground">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
@@ -885,6 +1033,44 @@ export default function AdminDashboard() {
                           <td className="px-4 py-3 text-sm text-muted-foreground">
                             {formatDate(course.created_at)}
                           </td>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center justify-end gap-1">
+                              <Link to={`/courses/${course.id}`}>
+                                <Button variant="ghost" size="sm" aria-label={`View ${course.title}`}>
+                                  <Eye className="w-4 h-4 mr-1" />
+                                  View
+                                </Button>
+                              </Link>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => toggleCoursePublishMutation.mutate(course)}
+                                disabled={toggleCoursePublishMutation.isPending}
+                              >
+                                {course.is_published ? (
+                                  <>
+                                    <EyeOff className="w-4 h-4 mr-1" />
+                                    Unpublish
+                                  </>
+                                ) : (
+                                  <>
+                                    <Globe className="w-4 h-4 mr-1" />
+                                    Publish
+                                  </>
+                                )}
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="text-destructive hover:text-destructive"
+                                onClick={() => setCourseToDelete(course)}
+                                aria-label={`Delete ${course.title}`}
+                              >
+                                <Trash2 className="w-4 h-4 mr-1" />
+                                Delete
+                              </Button>
+                            </div>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -905,7 +1091,12 @@ export default function AdminDashboard() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
             >
-              <h2 className="text-xl font-bold text-foreground mb-4">Withdrawal Requests</h2>
+              <h2 className="text-xl font-bold text-foreground mb-2">Withdrawal Requests</h2>
+              <p className="text-sm text-muted-foreground mb-4">
+                Approving or rejecting here only updates the request status.
+                Payouts are handled outside this dashboard until the payment
+                phase ships — no money is sent from here.
+              </p>
               
               {withdrawalRequests && withdrawalRequests.length > 0 ? (
                 <div className="space-y-4">
@@ -965,7 +1156,7 @@ export default function AdminDashboard() {
                               })}
                             >
                               <CheckCircle className="w-4 h-4 mr-1" />
-                              Approve
+                              Approve request
                             </Button>
                             <Button
                               variant="destructive"
@@ -979,7 +1170,7 @@ export default function AdminDashboard() {
                               })}
                             >
                               <XCircle className="w-4 h-4 mr-1" />
-                              Reject
+                              Reject request
                             </Button>
                           </>
                         )}
@@ -1000,6 +1191,109 @@ export default function AdminDashboard() {
           {activeTab === "analytics" && <AnalyticsCharts />}
         </div>
       </main>
+
+      {/* User detail dialog */}
+      <Dialog open={!!selectedUser} onOpenChange={(open) => !open && setSelectedUser(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{selectedUser?.full_name || "User details"}</DialogTitle>
+            <DialogDescription>{selectedUser?.email}</DialogDescription>
+          </DialogHeader>
+          {selectedUser && (
+            <div className="space-y-4">
+              <div className="flex items-center gap-4">
+                <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center overflow-hidden">
+                  {selectedUser.avatar_url ? (
+                    <img
+                      src={selectedUser.avatar_url}
+                      alt=""
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <User className="w-7 h-7 text-muted-foreground" />
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Badge variant={selectedUser.role === "instructor" ? "default" : "secondary"}>
+                    {selectedUser.role}
+                  </Badge>
+                  {selectedUser.is_verified_expert ? (
+                    <Badge className="bg-sprint/10 text-sprint">
+                      <BadgeCheck className="w-3 h-3 mr-1" />
+                      Verified expert
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline">Not verified</Badge>
+                  )}
+                </div>
+              </div>
+              <dl className="space-y-2 text-sm">
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted-foreground">Email</dt>
+                  <dd className="font-medium text-card-foreground break-all text-right">
+                    {selectedUser.email}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted-foreground">Role</dt>
+                  <dd className="font-medium text-card-foreground capitalize">
+                    {selectedUser.role}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted-foreground">Verified expert</dt>
+                  <dd className="font-medium text-card-foreground">
+                    {selectedUser.is_verified_expert ? "Yes" : "No"}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted-foreground">Joined</dt>
+                  <dd className="font-medium text-card-foreground">
+                    {formatDate(selectedUser.created_at)}
+                  </dd>
+                </div>
+              </dl>
+              {selectedUser.bio && (
+                <div>
+                  <p className="text-sm text-muted-foreground mb-1">Bio</p>
+                  <p className="text-sm text-card-foreground">{selectedUser.bio}</p>
+                </div>
+              )}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete course confirmation */}
+      <AlertDialog
+        open={!!courseToDelete}
+        onOpenChange={(open) => !open && setCourseToDelete(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this course?</AlertDialogTitle>
+            <AlertDialogDescription>
+              "{courseToDelete?.title}" and its modules, sessions, quizzes, and
+              enrollments will be permanently deleted. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteCourseMutation.isPending}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={deleteCourseMutation.isPending}
+              onClick={(e) => {
+                e.preventDefault();
+                if (courseToDelete) deleteCourseMutation.mutate(courseToDelete);
+              }}
+            >
+              {deleteCourseMutation.isPending ? "Deleting..." : "Delete course"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

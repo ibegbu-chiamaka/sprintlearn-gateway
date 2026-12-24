@@ -24,12 +24,47 @@ interface NotificationRequest {
   data?: Record<string, unknown>;
 }
 
+const ALLOWED_TYPES: NotificationType[] = [
+  "verification_approved",
+  "verification_rejected",
+  "course_enrollment",
+  "withdrawal_approved",
+  "withdrawal_rejected",
+];
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Escape user-provided values before interpolating them into HTML. */
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** Plain-text values (e.g. subjects) still must not carry line breaks. */
+function plainText(value: unknown): string {
+  return String(value ?? "").replace(/[\r\n]+/g, " ").trim();
+}
+
+function jsonResponse(body: Record<string, unknown>, status: number): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...corsHeaders },
+  });
+}
+
 function getEmailContent(
   type: NotificationType,
   recipientName: string,
   data: Record<string, unknown> = {}
 ): { subject: string; html: string } {
-  const name = recipientName || "there";
+  const name = escapeHtml(recipientName || "there");
+  const courseTitle = escapeHtml(data.courseTitle || "the course");
+  const courseTitleText = plainText(data.courseTitle || "your new course");
+  const instructorName = data.instructorName ? escapeHtml(data.instructorName) : "";
 
   switch (type) {
     case "verification_approved":
@@ -96,7 +131,7 @@ function getEmailContent(
 
     case "course_enrollment":
       return {
-        subject: `🎓 Welcome to "${data.courseTitle || "your new course"}"!`,
+        subject: `🎓 Welcome to "${courseTitleText}"!`,
         html: `
           <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
             <div style="text-align: center; margin-bottom: 30px;">
@@ -104,7 +139,7 @@ function getEmailContent(
             </div>
             <h2 style="color: #333;">Welcome aboard, ${name}! 🚀</h2>
             <p style="color: #555; line-height: 1.6;">
-              You've successfully enrolled in <strong>"${data.courseTitle || "the course"}"</strong>${data.instructorName ? ` by ${data.instructorName}` : ""}.
+              You've successfully enrolled in <strong>"${courseTitle}"</strong>${instructorName ? ` by ${instructorName}` : ""}.
             </p>
             <p style="color: #555; line-height: 1.6;">
               Here's what you can expect:
@@ -115,7 +150,7 @@ function getEmailContent(
               <li>📜 Certificate upon completion</li>
             </ul>
             <div style="text-align: center; margin: 30px 0;">
-              <a href="${Deno.env.get("SITE_URL") || "https://skillsprint.app"}/course/${data.courseId}" 
+              <a href="${Deno.env.get("SITE_URL") || "https://skillsprint.app"}/course/${encodeURIComponent(String(data.courseId ?? ""))}" 
                  style="background: linear-gradient(135deg, #22c55e, #16a34a); color: white; padding: 12px 30px; border-radius: 8px; text-decoration: none; font-weight: 600;">
                 Start Learning
               </a>
@@ -137,7 +172,7 @@ function getEmailContent(
             </div>
             <h2 style="color: #333;">Good news, ${name}! 💰</h2>
             <p style="color: #555; line-height: 1.6;">
-              Your withdrawal request has been approved and is being processed.
+              Your withdrawal request has been approved.
             </p>
             <div style="background: #f0fdf4; border: 1px solid #86efac; border-radius: 8px; padding: 20px; margin: 20px 0; text-align: center;">
               <p style="color: #166534; margin: 0; font-size: 24px; font-weight: bold;">
@@ -146,7 +181,9 @@ function getEmailContent(
               <p style="color: #15803d; margin: 5px 0 0; font-size: 14px;">Amount Approved</p>
             </div>
             <p style="color: #555; line-height: 1.6;">
-              The funds should arrive in your account within 3-5 business days, depending on your payment method.
+              Payouts are handled separately from this approval, so please
+              watch for a follow-up about how and when the payment will be
+              sent. This email confirms the approval status only.
             </p>
             <p style="color: #555; line-height: 1.6;">
               Thank you for being a valued instructor on SkillSprint!
@@ -203,59 +240,84 @@ const handler = async (req: Request): Promise<Response> => {
     return new Response(null, { headers: corsHeaders });
   }
 
-  try {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    
-    // Create admin client for auth verification
-    const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
+  if (req.method !== "POST") {
+    return jsonResponse({ success: false, error: "Method not allowed" }, 405);
+  }
 
-    // Verify authentication (optional - allow both authenticated and service calls)
-    const authHeader = req.headers.get("Authorization");
-    if (authHeader) {
-      const token = authHeader.replace("Bearer ", "");
-      const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(token);
-      
-      if (authError) {
-        console.log("Auth warning (proceeding anyway):", authError.message);
-      }
+  try {
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!supabaseUrl || !supabaseServiceKey) {
+      console.error("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY");
+      return jsonResponse({ success: false, error: "Email service is not configured" }, 500);
     }
 
-    const { type, recipientEmail, recipientName, data }: NotificationRequest = await req.json();
+    // Require a valid signed-in user. Without this, anyone who knows the
+    // function URL could send SkillSprint-branded email to arbitrary
+    // recipients through our Resend account.
+    const authHeader = req.headers.get("Authorization");
+    const token = authHeader?.startsWith("Bearer ") ? authHeader.slice("Bearer ".length) : null;
+    if (!token) {
+      return jsonResponse({ success: false, error: "Unauthorized" }, 401);
+    }
 
-    console.log(`Sending ${type} notification to ${recipientEmail}`);
+    const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
+    const {
+      data: { user },
+      error: authError,
+    } = await supabaseAdmin.auth.getUser(token);
 
-    // Validate required fields
-    if (!type || !recipientEmail) {
-      throw new Error("Missing required fields: type and recipientEmail");
+    if (authError || !user) {
+      return jsonResponse({ success: false, error: "Unauthorized" }, 401);
+    }
+
+    let payload: NotificationRequest;
+    try {
+      payload = (await req.json()) as NotificationRequest;
+    } catch {
+      return jsonResponse({ success: false, error: "Invalid JSON body" }, 400);
+    }
+
+    const { type, recipientEmail, recipientName, data } = payload ?? {};
+
+    if (!type || !ALLOWED_TYPES.includes(type)) {
+      return jsonResponse({ success: false, error: "Invalid notification type" }, 400);
+    }
+    if (!recipientEmail || !EMAIL_PATTERN.test(recipientEmail)) {
+      return jsonResponse({ success: false, error: "Invalid recipient email" }, 400);
+    }
+    if (data !== undefined && (typeof data !== "object" || data === null || Array.isArray(data))) {
+      return jsonResponse({ success: false, error: "Invalid data payload" }, 400);
+    }
+
+    if (!Deno.env.get("RESEND_API_KEY")) {
+      console.error("Missing RESEND_API_KEY");
+      return jsonResponse({ success: false, error: "Email service is not configured" }, 500);
     }
 
     const { subject, html } = getEmailContent(type, recipientName || "", data || {});
 
-    const emailResponse = await resend.emails.send({
-      from: "SkillSprint <noreply@resend.dev>", // Replace with your verified domain in production
+    const { data: emailData, error: emailError } = await resend.emails.send({
+      from: Deno.env.get("EMAIL_FROM") || "SkillSprint <noreply@resend.dev>",
       to: [recipientEmail],
       subject,
       html,
     });
 
-    console.log("Email sent successfully:", emailResponse);
+    if (emailError) {
+      console.error("Resend rejected the email:", emailError);
+      return jsonResponse(
+        { success: false, error: emailError.message || "Email provider rejected the request" },
+        502
+      );
+    }
 
-    return new Response(JSON.stringify({ success: true, data: emailResponse }), {
-      status: 200,
-      headers: { "Content-Type": "application/json", ...corsHeaders },
-    });
+    console.log(`Sent ${type} notification to ${recipientEmail}`);
+    return jsonResponse({ success: true, data: emailData }, 200);
   } catch (error: unknown) {
     const errorMessage = error instanceof Error ? error.message : "Unknown error";
     console.error("Error sending notification email:", errorMessage);
-    
-    return new Response(
-      JSON.stringify({ success: false, error: errorMessage }),
-      {
-        status: 500,
-        headers: { "Content-Type": "application/json", ...corsHeaders },
-      }
-    );
+    return jsonResponse({ success: false, error: errorMessage }, 500);
   }
 };
 

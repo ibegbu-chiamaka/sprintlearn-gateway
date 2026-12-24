@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Link } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -18,26 +18,108 @@ import {
   ArrowLeft,
   Save,
   Loader2,
-  Camera,
 } from "lucide-react";
 
+interface NotificationPrefs {
+  emailEnrollment: boolean;
+  emailCourseUpdates: boolean;
+  emailMarketing: boolean;
+  emailVerification: boolean;
+}
+
+const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
+  emailEnrollment: true,
+  emailCourseUpdates: true,
+  emailMarketing: false,
+  emailVerification: true,
+};
+
+const notificationPrefsKey = (userId: string) =>
+  `skillsprint:notification-prefs:${userId}`;
+
 export default function Settings() {
-  const { user, profile, signOut } = useAuth();
+  const { user, profile, signOut, refreshProfile } = useAuth();
   const queryClient = useQueryClient();
 
   const [fullName, setFullName] = useState(profile?.full_name || "");
   const [bio, setBio] = useState(profile?.bio || "");
   const [avatarUrl, setAvatarUrl] = useState(profile?.avatar_url || "");
+  const [avatarBroken, setAvatarBroken] = useState(false);
 
-  // Notification preferences (stored locally for now)
-  const [emailEnrollment, setEmailEnrollment] = useState(true);
-  const [emailCourseUpdates, setEmailCourseUpdates] = useState(true);
-  const [emailMarketing, setEmailMarketing] = useState(false);
-  const [emailVerification, setEmailVerification] = useState(true);
+  // The profile usually arrives after first render; sync the form fields
+  // once it loads (guarded by profile id so a later refreshProfile() does
+  // not clobber edits the user is in the middle of typing).
+  const syncedProfileIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (profile && syncedProfileIdRef.current !== profile.id) {
+      syncedProfileIdRef.current = profile.id;
+      setFullName(profile.full_name || "");
+      setBio(profile.bio || "");
+      setAvatarUrl(profile.avatar_url || "");
+    }
+  }, [profile]);
+
+  useEffect(() => {
+    setAvatarBroken(false);
+  }, [avatarUrl]);
+
+  // Notification preferences persist in localStorage, keyed by user id so
+  // accounts sharing a browser don't inherit each other's settings. There
+  // is no server-side prefs table yet, so these are per-device.
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPrefs>(
+    DEFAULT_NOTIFICATION_PREFS
+  );
+
+  useEffect(() => {
+    if (!user?.id) {
+      setNotificationPrefs(DEFAULT_NOTIFICATION_PREFS);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(notificationPrefsKey(user.id));
+      setNotificationPrefs(
+        raw
+          ? { ...DEFAULT_NOTIFICATION_PREFS, ...(JSON.parse(raw) as Partial<NotificationPrefs>) }
+          : DEFAULT_NOTIFICATION_PREFS
+      );
+    } catch {
+      setNotificationPrefs(DEFAULT_NOTIFICATION_PREFS);
+    }
+  }, [user?.id]);
+
+  const saveNotificationPrefs = () => {
+    if (!user?.id) {
+      toast.error("You need to be signed in to save preferences");
+      return;
+    }
+    try {
+      localStorage.setItem(notificationPrefsKey(user.id), JSON.stringify(notificationPrefs));
+    } catch {
+      toast.error("Failed to save notification preferences on this device");
+      return;
+    }
+    toast.success("Notification preferences saved on this device");
+  };
+
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
 
   const updateProfileMutation = useMutation({
     mutationFn: async () => {
-      if (!profile?.id) throw new Error("No profile");
+      if (!profile?.id) throw new Error("No profile loaded yet");
+      if (!fullName.trim()) throw new Error("Full name cannot be empty");
+      const trimmedAvatar = avatarUrl.trim();
+      if (trimmedAvatar) {
+        let parsed: URL;
+        try {
+          parsed = new URL(trimmedAvatar);
+        } catch {
+          throw new Error("Avatar URL must be a valid http(s) URL");
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          throw new Error("Avatar URL must be a valid http(s) URL");
+        }
+      }
       const { error } = await supabase
         .from("profiles")
         .update({
@@ -48,11 +130,13 @@ export default function Settings() {
         .eq("id", profile.id);
       if (error) throw error;
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ["profile"] });
+      // Keep the auth context (navbar, dashboards) in sync with the edit.
+      await refreshProfile();
       toast.success("Profile updated successfully");
     },
-    onError: () => toast.error("Failed to update profile"),
+    onError: (err: Error) => toast.error(err.message || "Failed to update profile"),
   });
 
   const updatePasswordMutation = useMutation({
@@ -60,12 +144,14 @@ export default function Settings() {
       const { error } = await supabase.auth.updateUser({ password: newPassword });
       if (error) throw error;
     },
-    onSuccess: () => toast.success("Password updated successfully"),
+    onSuccess: () => {
+      // Clear the fields only once the change actually succeeded.
+      setNewPassword("");
+      setConfirmPassword("");
+      toast.success("Password updated successfully");
+    },
     onError: (err: Error) => toast.error(err.message),
   });
-
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
 
   const handlePasswordChange = () => {
     if (newPassword.length < 6) {
@@ -77,8 +163,6 @@ export default function Settings() {
       return;
     }
     updatePasswordMutation.mutate(newPassword);
-    setNewPassword("");
-    setConfirmPassword("");
   };
 
   return (
@@ -132,17 +216,17 @@ export default function Settings() {
             <TabsContent value="profile">
               <div className="bg-card border border-border rounded-xl p-6 space-y-6">
                 <div className="flex items-center gap-6">
-                  <div className="relative">
-                    <div className="w-20 h-20 rounded-full bg-muted flex items-center justify-center overflow-hidden border-2 border-border">
-                      {avatarUrl ? (
-                        <img src={avatarUrl} alt="Avatar" className="w-full h-full object-cover" />
-                      ) : (
-                        <User className="w-8 h-8 text-muted-foreground" />
-                      )}
-                    </div>
-                    <div className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-sprint flex items-center justify-center">
-                      <Camera className="w-3.5 h-3.5 text-sprint-foreground" />
-                    </div>
+                  <div className="w-20 h-20 rounded-full bg-muted flex items-center justify-center overflow-hidden border-2 border-border">
+                    {avatarUrl && !avatarBroken ? (
+                      <img
+                        src={avatarUrl}
+                        alt="Avatar preview"
+                        className="w-full h-full object-cover"
+                        onError={() => setAvatarBroken(true)}
+                      />
+                    ) : (
+                      <User className="w-8 h-8 text-muted-foreground" />
+                    )}
                   </div>
                   <div>
                     <h3 className="font-semibold text-foreground">{profile?.full_name || "User"}</h3>
@@ -161,6 +245,9 @@ export default function Settings() {
                   <div>
                     <Label htmlFor="avatarUrl">Avatar URL</Label>
                     <Input id="avatarUrl" value={avatarUrl} onChange={(e) => setAvatarUrl(e.target.value)} placeholder="https://..." className="mt-1" />
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Paste a link to an image; the preview above updates as you type.
+                    </p>
                   </div>
                   <div>
                     <Label htmlFor="bio">Bio</Label>
@@ -193,24 +280,36 @@ export default function Settings() {
             {/* Notifications Tab */}
             <TabsContent value="notifications">
               <div className="bg-card border border-border rounded-xl p-6 space-y-6">
-                <h3 className="text-lg font-semibold text-foreground">Email Notifications</h3>
+                <div>
+                  <h3 className="text-lg font-semibold text-foreground">Email Notifications</h3>
+                  <p className="text-sm text-muted-foreground">
+                    Preferences are saved on this device for your account.
+                  </p>
+                </div>
                 <div className="space-y-4">
-                  {[
-                    { label: "Course Enrollment", desc: "Get notified when you enroll in a new course", value: emailEnrollment, set: setEmailEnrollment },
-                    { label: "Course Updates", desc: "Receive updates about courses you're enrolled in", value: emailCourseUpdates, set: setEmailCourseUpdates },
-                    { label: "Verification Status", desc: "Get notified about verification request updates", value: emailVerification, set: setEmailVerification },
-                    { label: "Marketing & Promotions", desc: "Receive promotional emails and special offers", value: emailMarketing, set: setEmailMarketing },
-                  ].map((item) => (
+                  {(
+                    [
+                      { key: "emailEnrollment", label: "Course Enrollment", desc: "Get notified when you enroll in a new course" },
+                      { key: "emailCourseUpdates", label: "Course Updates", desc: "Receive updates about courses you're enrolled in" },
+                      { key: "emailVerification", label: "Verification Status", desc: "Get notified about verification request updates" },
+                      { key: "emailMarketing", label: "Marketing & Promotions", desc: "Receive promotional emails and special offers" },
+                    ] as { key: keyof NotificationPrefs; label: string; desc: string }[]
+                  ).map((item) => (
                     <div key={item.label} className="flex items-center justify-between py-3 border-b border-border last:border-0">
                       <div>
                         <p className="font-medium text-foreground">{item.label}</p>
                         <p className="text-sm text-muted-foreground">{item.desc}</p>
                       </div>
-                      <Switch checked={item.value} onCheckedChange={item.set} />
+                      <Switch
+                        checked={notificationPrefs[item.key]}
+                        onCheckedChange={(checked) =>
+                          setNotificationPrefs((prev) => ({ ...prev, [item.key]: checked }))
+                        }
+                      />
                     </div>
                   ))}
                 </div>
-                <Button variant="sprint" onClick={() => toast.success("Notification preferences saved")}>
+                <Button variant="sprint" onClick={saveNotificationPrefs}>
                   <Save className="w-4 h-4 mr-2" /> Save Preferences
                 </Button>
               </div>
@@ -242,7 +341,9 @@ export default function Settings() {
                 <div className="bg-card border border-destructive/30 rounded-xl p-6 space-y-4">
                   <h3 className="text-lg font-semibold text-destructive">Danger Zone</h3>
                   <p className="text-sm text-muted-foreground">
-                    Signing out will end your current session.
+                    Signing out will end your current session. Account deletion
+                    isn't available in the app yet — contact support if you need
+                    your account removed.
                   </p>
                   <Button variant="destructive" onClick={signOut}>
                     Sign Out

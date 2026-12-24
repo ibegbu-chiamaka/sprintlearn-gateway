@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { Zap, Twitter, Linkedin, Github, Youtube } from "lucide-react";
+import { Zap } from "lucide-react";
 
 const footerLinks = {
   product: [
@@ -18,16 +18,10 @@ const footerLinks = {
     { label: "Help Center", href: "/help" },
     { label: "Contact Us", href: "/contact" },
     { label: "Privacy Policy", href: "/privacy" },
-    { label: "Terms of Service", href: "/terms" }
+    { label: "Terms of Service", href: "/terms" },
+    { label: "Cookie Policy", href: "/cookies" }
   ]
 };
-
-const socialLinks = [
-  { icon: Twitter, href: "#", label: "Twitter" },
-  { icon: Linkedin, href: "#", label: "LinkedIn" },
-  { icon: Github, href: "#", label: "GitHub" },
-  { icon: Youtube, href: "#", label: "YouTube" }
-];
 
 export function Footer() {
   return (
@@ -47,18 +41,6 @@ export function Footer() {
             <p className="text-primary-foreground/70 text-sm mb-6">
               Accelerate your career with expert-led courses and hands-on projects.
             </p>
-            <div className="flex gap-4">
-              {socialLinks.map((social) => (
-                <a
-                  key={social.label}
-                  href={social.href}
-                  className="w-9 h-9 rounded-lg bg-primary-foreground/10 flex items-center justify-center hover:bg-primary-foreground/20 transition-colors"
-                  aria-label={social.label}
-                >
-                  <social.icon className="w-4 h-4 text-primary-foreground" />
-                </a>
-              ))}
-            </div>
           </div>
 
           {/* Product Links */}
