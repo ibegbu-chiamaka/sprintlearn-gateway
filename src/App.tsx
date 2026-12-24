@@ -19,6 +19,8 @@ import InstructorCourseDetails from "./pages/dashboard/InstructorCourseDetails";
 import AdminDashboard from "./pages/dashboard/AdminDashboard";
 import ProtectedRoute from "./components/ProtectedRoute";
 import NotFound from "./pages/NotFound";
+import StudentCoursePlayer from "./pages/dashboard/StudentCoursePlayer";
+import InstructorCourseBuilder from "./pages/dashboard/InstructorCourseBuilder";
 
 const queryClient = new QueryClient();
 
@@ -41,16 +43,32 @@ const App = () => (
             <Route path="/cookies" element={<Cookies />} />
             
             {/* Protected Student Routes */}
+            <Route
+              path="/dashboard/student/courses/:courseId"
+              element={
+                <ProtectedRoute allowedRoles={["student"]}>
+                  <StudentCoursePlayer />
+                </ProtectedRoute>
+              }
+            />
             <Route 
               path="/dashboard/student/*" 
               element={
-                <ProtectedRoute allowedRoles={["student", "instructor"]}>
+                <ProtectedRoute allowedRoles={["student"]}>
                   <StudentDashboard />
                 </ProtectedRoute>
               } 
             />
             
             {/* Protected Instructor Routes */}
+            <Route
+              path="/dashboard/instructor/courses/new"
+              element={
+                <ProtectedRoute allowedRoles={["instructor"]}>
+                  <InstructorCourseBuilder />
+                </ProtectedRoute>
+              }
+            />
             <Route
               path="/dashboard/instructor"
               element={

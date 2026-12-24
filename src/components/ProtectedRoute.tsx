@@ -45,5 +45,9 @@ export default function ProtectedRoute({
     return <Navigate to={redirectPath} replace />;
   }
 
+  if (allowedRoles && !profile) {
+    return <Navigate to="/auth?mode=login" replace />;
+  }
+
   return <>{children}</>;
 }
