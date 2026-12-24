@@ -428,8 +428,25 @@ GRANT SELECT ON public.public_profiles TO anon, authenticated;
 COMMENT ON VIEW public.public_profiles IS
   'Public-safe profile subset (no email/user_id). Prefer this over public.profiles in public-facing queries.';
 
-COMMENT ON POLICY "Users can view all profiles" ON public.profiles IS
-  'KNOWN TRADEOFF: exposes profile emails to anon/authenticated because admin/instructor joins still read profiles directly. Restrict to own+admin once those queries move to public_profiles / an admin RPC.';
+-- Some projects do not have this exact policy name (renamed or created by a
+-- different migration path), so only comment on it when it exists. Failing
+-- here would roll back the whole migration over a documentation comment.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = 'profiles'
+      AND policyname = 'Users can view all profiles'
+  ) THEN
+    EXECUTE $comment$
+      COMMENT ON POLICY "Users can view all profiles" ON public.profiles IS
+        'KNOWN TRADEOFF: exposes profile emails to anon/authenticated because admin/instructor joins still read profiles directly. Restrict to own+admin once those queries move to public_profiles / an admin RPC.'
+    $comment$;
+  END IF;
+END
+$$;
 
 -- ---------------------------------------------------------------------------
 -- 10. Practical-submission storage
